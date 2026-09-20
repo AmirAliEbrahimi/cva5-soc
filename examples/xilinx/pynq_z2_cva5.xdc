@@ -17,3 +17,11 @@ set_property -dict { PACKAGE_PIN M20 IOSTANDARD LVCMOS33 } [get_ports reset_sw] 
 # the adapter ground to a PMOD GND pin.
 set_property -dict { PACKAGE_PIN Y18 IOSTANDARD LVCMOS33 } [get_ports uart_tx] ;# JA1
 set_property -dict { PACKAGE_PIN Y19 IOSTANDARD LVCMOS33 } [get_ports uart_rx] ;# JA2
+
+# ---- JTAG debug (riscv-dbg over BSCANE2) ---------------------------------
+# TCK comes out of the USER3 BSCANE2 primitive. OpenOCD runs it at 1 MHz;
+# constrain for 10 MHz for margin. The DMI crosses into the core clock through
+# riscv-dbg's dmi_cdc, so the two domains are asynchronous.
+create_clock -period 100.000 -name jtag_tck \
+  [get_pins -hierarchical -filter {NAME =~ *i_dmi_jtag_tap/i_tap_dtmcs/TCK}]
+set_clock_groups -asynchronous -group [get_clocks jtag_tck]
