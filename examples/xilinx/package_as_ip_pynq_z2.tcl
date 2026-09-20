@@ -8,14 +8,12 @@ add_files -force {core examples/xilinx examples/sw}
 # Explicit list: riscv-dbg ships two dmi_jtag_tap variants; only the BSCANE2
 # one is used here (debug over the board's own USB-JTAG).
 set dbg_files {
-    third_party/common_cells/include/common_cells/registers.svh
     third_party/common_cells/src/cdc_reset_ctrlr_pkg.sv
     third_party/common_cells/src/sync.sv
     third_party/common_cells/src/spill_register_flushable.sv
     third_party/common_cells/src/spill_register.sv
     third_party/common_cells/src/cdc_4phase.sv
     third_party/common_cells/src/cdc_reset_ctrlr.sv
-    third_party/common_cells/src/cdc_2phase_clearable.sv
     third_party/common_cells/src/fifo_v3.sv
     third_party/common_cells/src/deprecated/fifo_v2.sv
     third_party/riscv-dbg/src/dm_pkg.sv
@@ -30,8 +28,9 @@ set dbg_files {
     third_party/riscv-dbg/src/dmi_jtag.sv
 }
 add_files -norecurse $dbg_files
-set_property file_type {Verilog Header} [get_files registers.svh]
-set_property include_dirs [file normalize third_party/common_cells/include] [current_fileset]
+# cdc_2phase_clearable comes from examples/xilinx/debug/vendor/ (added with
+# examples/xilinx above): a copy with its `include removed, because
+# -import_files flattens the sources and the include path would not resolve.
 
 set_property top cva5_top [current_fileset]
 update_compile_order -fileset sources_1
