@@ -104,7 +104,31 @@ JTAG, so changing software never means rebuilding the bitstream.
 A RISC-V Debug Module (riscv-dbg) sits on the FPGA's own JTAG through BSCANE2, so no extra
 cable is needed: the board's USB connection carries both programming and debugging.
 
-### Loading a program
+On reset the ROM prints a banner, so a restart is visible on the console:
+
+```
+CVA5 boot: starting application at 0x40000000
+```
+
+### Running a program
+
+`tools/cva5-run` takes C or assembly sources and does everything: compile, link for main
+RAM, write over JTAG, start the CPU, and optionally attach GDB.
+
+```bash
+tools/cva5-run blink.c                 # build, load, run
+tools/cva5-run -g blink.c              # ... and attach GDB afterwards
+tools/cva5-run main.c helper.S         # several sources, C or assembly
+tools/cva5-run --no-runtime blink.S    # supply your own _start
+tools/cva5-run -n main.c               # build only, leave the board alone
+```
+
+By default the runtime from `examples/sw` (`crt0.S`, `puts.c`) is linked in, so a program
+can be a bare `main()` that calls `puts()`. With `--no-runtime` nothing but your own
+sources is linked and you provide `_start`; the linker script still places the entry point
+at `0x4000_0000` and defines `_stack_top`.
+
+The example program has its own targets:
 
 ```bash
 cd examples/sw
@@ -112,7 +136,7 @@ make boot     # boot.mif, the ROM image baked into the bitstream (before buildin
 make load     # build app.elf and write it into RAM over JTAG, then start the CPU
 ```
 
-`make load` holds the CPU in reset, writes the image through System Bus Access, reads it
+Either path holds the CPU in reset, writes the image through System Bus Access, reads it
 back to verify, and releases the CPU.
 
 ### Debugging with GDB
