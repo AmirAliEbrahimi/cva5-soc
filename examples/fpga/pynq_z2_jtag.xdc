@@ -28,13 +28,28 @@
 # constrained well above what is used and leaves room to raise the adapter
 # speed. It also documents the ceiling: past 25 MHz, raise this and re-check
 # timing on the TCK group.
+#
+# Queried through the cell rather than by filtering every pin in the design,
+# which is the form the constraints methodology check (XDCB) asks for.
 create_clock -name cva5_tck -period 40.000 \
-    [get_pins -hierarchical -filter {NAME =~ *i_tap_dtmcs/TCK}]
+    [get_pins -filter {REF_PIN_NAME == TCK} \
+        -of_objects [get_cells -hierarchical i_tap_dtmcs]]
 
-# ---- TCK is asynchronous to everything else ---------------------------------
-# The debug module crosses into the system clock through riscv-dbg's dmi_cdc,
-# a two-phase handshake, so these domains must not be timed against each
-# other. A single -group declares it asynchronous to every other clock
-# without naming the system clock, which keeps this working if the clocking
-# changes.
-set_clock_groups -asynchronous -group [get_clocks cva5_tck]
+# ---- Crossing between TCK and the system clock ------------------------------
+# riscv-dbg crosses the two domains with dmi_cdc, a two-phase handshake: the
+# request and acknowledge tokens go through two-flop synchronisers and the
+# payload sits in a holding register that is stable for the whole handshake.
+# So the two clocks must not be timed against each other -- but the payload
+# still has to arrive before the receiver's synchroniser releases it, which a
+# clock group would not enforce because it drops the paths from analysis
+# altogether.
+#
+# set_max_delay -datapath_only is the constraint that matches this structure:
+# it ignores the clock relationship, as a clock group would, while still
+# bounding the data path. 10 ns is one system clock, comfortably inside the
+# two system clocks the token synchroniser takes, and trivially met given TCK
+# is at least four times slower.
+set_max_delay -datapath_only -from [get_clocks cva5_tck] \
+    -to [get_clocks -filter {NAME != cva5_tck}] 10.000
+set_max_delay -datapath_only -from [get_clocks -filter {NAME != cva5_tck}] \
+    -to [get_clocks cva5_tck] 10.000
