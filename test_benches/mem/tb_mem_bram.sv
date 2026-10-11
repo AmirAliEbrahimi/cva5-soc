@@ -137,6 +137,37 @@ module tb_mem_bram;
         repeat (2) step();
 
         //--------------------------------------------------------------
+        // Read latency. The registered read return exists for timing: without
+        // it the array's output runs combinationally into the core's fetch
+        // path and on to the branch predictor RAM in one cycle, which misses
+        // 100 MHz. A pipeline stage is functionally invisible, so pin the
+        // latency here or it can be deleted without any check noticing.
+        //--------------------------------------------------------------
+        do_write(30'h00000008, 32'h5A5A5A5A, 4'hF, 5'd0);
+        begin
+            int lat;
+            m.request = 1;
+            m.rnw     = 1;
+            m.addr    = 30'h00000008;
+            m.rlen    = 5'd0;
+            m.id      = 2'b00;
+            settle();
+            while (!m.ack) step();
+            step();                  // the accept cycle completes here
+            m.request = 0;
+            lat = 0;
+            settle();
+            while (!m.rvalid && lat < 16) begin
+                step();
+                settle();
+                lat++;
+            end
+            check("read data is two cycles after the accept", lat == 1);
+            check_eq32("latency-check data", m.rdata, 32'h5A5A5A5A);
+            step();
+        end
+
+        //--------------------------------------------------------------
         // Static outputs
         //--------------------------------------------------------------
         settle();
@@ -276,8 +307,19 @@ module tb_mem_bram;
         m.request = 0;
         sba_req   = 0;
         sba_we    = 0;
-        settle();
-        check_eq32("port A read during port B write", m.rdata, 32'h55555555);
+        // Wait for rvalid rather than assuming a latency, so this check does
+        // not break the next time a pipeline stage is added or removed.
+        begin
+            int guard = 0;
+            settle();
+            while (!m.rvalid && guard < 16) begin
+                step();
+                settle();
+                guard++;
+            end
+            check("port A read returned during port B write", m.rvalid === 1'b1);
+            check_eq32("port A read during port B write", m.rdata, 32'h55555555);
+        end
         step();
         do_read(30'h00000062, 5'd0, burst, n);
         check_eq32("port B write landed", burst[0], 32'h66666666);

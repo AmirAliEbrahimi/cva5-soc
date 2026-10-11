@@ -110,8 +110,9 @@ module cva5_mem_bram #(
             rd_data_valid <= 1'b0;
         end else begin
             if (accept_rd) begin
-                // The first word's address is applied to the array this
-                // cycle, so its data is valid next cycle.
+                // rd_data_valid marks that an address is applied to the
+                // array this cycle; the data then walks the two pipeline
+                // stages below.
                 rd_busy       <= (mem.rlen != 0);
                 rd_left       <= mem.rlen;
                 rd_addr       <= rd_base_addr[AW-1:0] + 1'b1;
@@ -143,9 +144,52 @@ module cva5_mem_bram #(
 
     logic [31:0] a_rdata;
 
-    assign mem.rvalid = rd_data_valid;
-    assign mem.rdata  = a_rdata;
-    assign mem.rid    = rd_id;
+    //------------------------------------------------------------------
+    // Registered read return.
+    //
+    // This stage is here for timing, and it is not optional. Without it the
+    // array's DOADO runs combinationally into the cache's fill-forwarding
+    // path and on to the branch predictor's RAM address in one cycle:
+    //
+    //   main_mem/mem_array_reg/CLKARDCLK -> DOADO           2.454 ns
+    //     -> i_cache/idata_bank/a_rdata                     2.028 ns (net)
+    //     -> fetch_instruction -> early_branch_flush
+    //     -> pc_sel -> bp.next_pc
+    //     -> bp_block/addr_table/mem_reg/ADDRARDADDR     total 9.404 ns
+    //
+    // which missed 100 MHz by 0.143 ns. The AXI path this replaced had four
+    // registered stages between the memory and the core; deleting the bus
+    // deleted the pipelining with it.
+    //
+    // The id is pipelined alongside the data rather than held, because a new
+    // burst can be accepted while the previous burst's last beats are still
+    // draining, and a held id would then be attached to the wrong beat.
+    //------------------------------------------------------------------
+    // rd_data_valid is already aligned with a_rdata: both are valid the cycle
+    // after an address is applied. One more stage on each keeps them
+    // together. The id needs two, because it is sampled in the address
+    // cycle, one ahead of a_rdata.
+    logic        dv_out;
+    logic [1:0]  id_arr, id_out;
+    logic [31:0] rdata_out;
+    logic [1:0]  id_at_addr;
+
+    assign id_at_addr = accept_rd ? mem.id : rd_id;
+
+    always_ff @(posedge clk) begin
+        if (rst)
+            dv_out <= 1'b0;
+        else
+            dv_out <= rd_data_valid;
+
+        id_arr    <= id_at_addr;
+        id_out    <= id_arr;
+        rdata_out <= a_rdata;
+    end
+
+    assign mem.rvalid = dv_out;
+    assign mem.rdata  = rdata_out;
+    assign mem.rid    = id_out;
 
     // Single-cycle writes, so there is never a write in flight.
     assign mem.write_outstanding = 1'b0;
