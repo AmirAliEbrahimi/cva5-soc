@@ -65,11 +65,14 @@ module cva5_axi_xbar #(
     // How many of those ID bits the crossbar tracks per slave port. Fewer bits
     // means two IDs can alias onto one counter, which only ever over-constrains
     // ordering, never breaks it, and costs far less area: the demultiplexer
-    // builds 2**this many counters per slave port.
-    parameter int unsigned ID_BITS_USED = 32'd2,
+    // builds 2**this many counters per slave port. One bit is enough here --
+    // the lite masters all use ID zero, and the cached master issues one line
+    // fill at a time.
+    parameter int unsigned ID_BITS_USED = 32'd1,
 
-    // Outstanding transactions allowed per port.
-    parameter int unsigned MAX_TRANS = 32'd4
+    // Outstanding transactions allowed per port. Two: the peripheral window is
+    // single register accesses and the cached path does not pipeline fills.
+    parameter int unsigned MAX_TRANS = 32'd2
     ) (
         input logic clk,
         input logic rstn, //Synchronous active low
@@ -435,18 +438,21 @@ module cva5_axi_xbar #(
     //------------------------------------------------------------------
     // Crossbar configuration
     //------------------------------------------------------------------
-    // LatencyMode cuts the address channels on both sides of the crossing.
-    // The decode-plus-arbitration path is the long combinational one; the data
-    // channels stay fall-through, so a transaction costs one extra cycle on
-    // its address and nothing per beat. If a build ever puts the critical path
-    // inside the crossbar, axi_pkg::CUT_ALL_PORTS is the next step up.
+    // LatencyMode cuts the address channels on the demultiplexer side only.
+    // That is where the long combinational run is -- address decode into the
+    // arbiter -- and it registers 3 ports rather than the 3x2 crossings
+    // CUT_ALL_AX registers, which matters: this crossbar shares the die with
+    // CVA5, and the flops it spends show up as congestion on the core's
+    // fetch-to-predictor path, not as a timing problem inside the fabric.
+    // axi_pkg::CUT_ALL_AX and then CUT_ALL_PORTS are the steps back up if the
+    // critical path ever moves in here.
     localparam axi_pkg::xbar_cfg_t XbarCfg = '{
         NoSlvPorts:         32'(NUM_SLV),
         NoMstPorts:         32'(NUM_MST),
         MaxMstTrans:        32'(MAX_TRANS),
         MaxSlvTrans:        32'(MAX_TRANS),
         FallThrough:        1'b0,
-        LatencyMode:        axi_pkg::CUT_ALL_AX,
+        LatencyMode:        axi_pkg::CUT_SLV_AX,
         PipelineStages:     32'd0,
         AxiIdWidthSlvPorts: 32'(ID_WIDTH),
         AxiIdUsedSlvPorts:  32'(ID_BITS_USED),
@@ -753,7 +759,7 @@ module cva5_axi_xbar #(
         .C_AXI_ADDR_WIDTH (32),
         .OPT_WRITES       (1'b1),
         .OPT_READS        (1'b1),
-        .LGFIFO           (4)
+        .LGFIFO           (2)   // 4-deep ID FIFOs; at most 2 outstanding
     ) periph_to_lite (
         .S_AXI_ACLK    (clk),
         .S_AXI_ARESETN (rstn),
