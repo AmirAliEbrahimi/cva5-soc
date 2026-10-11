@@ -1,0 +1,761 @@
+/*
+ * cva5_axi_xbar -- the CVA5 SoC's AXI crossbar.
+ *
+ * Replaces the Xilinx AXI Interconnect. The body is pulp-platform's axi_xbar,
+ * which is a fully-connected crossbar with a per-master address decoder.
+ *
+ * Three masters, two slaves:
+ *
+ *   S0  s_axi_cpu      CPU peripheral bus     AXI4-Lite  -> peripherals only
+ *   S1  s_axi_mem      CPU cached memory      AXI4, 6-bit IDs, bursts -> RAM only
+ *   S2  s_axi_dbg      debugger (SBA)         AXI4-Lite  -> both
+ *
+ *   M0  m_axi_ram      main RAM at RAM_BASE        AXI4, 8-bit IDs
+ *   M1  m_axi_periph   peripheral window           AXI4-Lite
+ *
+ * The address map is a parameter here rather than something the Vivado address
+ * editor decides, so examples/sw/soc.h is the single source of truth for the
+ * decode. Anything outside the two windows, or a master reaching for a slave
+ * it is not connected to, comes back as a DECERR rather than being silently
+ * misrouted: axi_xbar instantiates an axi_err_slv on every unconnected pair.
+ *
+ * Connectivity is restricted on purpose. The cached path only ever issues
+ * addresses in CVA5's cache range and the peripheral bus only decodes its own
+ * window, so wiring each to one slave costs nothing and turns a stray access
+ * into a bus error instead of a confusing peripheral write.
+ *
+ * The master ports truncate the address to the width the attached slave was
+ * built with (M_*_ADDR_WIDTH), exactly as the Xilinx interconnect did. Plain
+ * truncation is correct because each window's base is aligned to its size, so
+ * the bits being dropped are constant across the window.
+ *
+ * Reset is the same arrangement as cva5_axi_cut: pulp's cells reset
+ * asynchronously off a net that is synchronised and released synchronously.
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+module cva5_axi_xbar #(
+    // Address map. Defaults match examples/sw/soc.h; each base must be
+    // aligned to its size.
+    parameter logic [31:0] RAM_BASE    = 32'h4000_0000,
+    parameter logic [31:0] RAM_SIZE    = 32'h0002_0000,  // 128 KB
+    parameter logic [31:0] PERIPH_BASE = 32'h6000_0000,
+    parameter logic [31:0] PERIPH_SIZE = 32'h0001_0000,  // 64 KB
+
+    // Address width of each attached slave. Set these from the block design to
+    // whatever the slave IP was configured with, or leave at 32 for a slave
+    // that decodes the full address itself.
+    parameter int unsigned M_RAM_ADDR_WIDTH    = 32,
+    parameter int unsigned M_PERIPH_ADDR_WIDTH = 32,
+
+    // Transaction ID width on the slave ports. CVA5's cached master uses 6.
+    parameter int unsigned ID_WIDTH = 32'd6,
+
+    // The crossbar's multiplexer prefixes each slave port's ID with the port
+    // index, so the master side is wider by $clog2(3) = 2 bits. Not meant to
+    // be overridden; it is here so the master ports can use it.
+    parameter int unsigned MST_ID_WIDTH = ID_WIDTH + 2,
+
+    // How many of those ID bits the crossbar tracks per slave port. Fewer bits
+    // means two IDs can alias onto one counter, which only ever over-constrains
+    // ordering, never breaks it, and costs far less area: the demultiplexer
+    // builds 2**this many counters per slave port.
+    parameter int unsigned ID_BITS_USED = 32'd2,
+
+    // Outstanding transactions allowed per port.
+    parameter int unsigned MAX_TRANS = 32'd4
+    ) (
+        input logic clk,
+        input logic rstn, //Synchronous active low
+
+        //----------------------------------------------------------------
+        // S0: CPU peripheral bus (AXI4-Lite)
+        //----------------------------------------------------------------
+        input logic [31:0] s_axi_cpu_awaddr,
+        input logic [2:0] s_axi_cpu_awprot,
+        input logic s_axi_cpu_awvalid,
+        output logic s_axi_cpu_awready,
+        input logic [31:0] s_axi_cpu_wdata,
+        input logic [3:0] s_axi_cpu_wstrb,
+        input logic s_axi_cpu_wvalid,
+        output logic s_axi_cpu_wready,
+        output logic [1:0] s_axi_cpu_bresp,
+        output logic s_axi_cpu_bvalid,
+        input logic s_axi_cpu_bready,
+        input logic [31:0] s_axi_cpu_araddr,
+        input logic [2:0] s_axi_cpu_arprot,
+        input logic s_axi_cpu_arvalid,
+        output logic s_axi_cpu_arready,
+        output logic [31:0] s_axi_cpu_rdata,
+        output logic [1:0] s_axi_cpu_rresp,
+        output logic s_axi_cpu_rvalid,
+        input logic s_axi_cpu_rready,
+
+        //----------------------------------------------------------------
+        // S1: CPU cached memory (AXI4)
+        //----------------------------------------------------------------
+        output logic s_axi_mem_arready,
+        input logic s_axi_mem_arvalid,
+        input logic [31:0] s_axi_mem_araddr,
+        input logic [7:0] s_axi_mem_arlen,
+        input logic [2:0] s_axi_mem_arsize,
+        input logic [1:0] s_axi_mem_arburst,
+        input logic [3:0] s_axi_mem_arcache,
+        input logic [2:0] s_axi_mem_arprot,
+        input logic s_axi_mem_arlock,
+        input logic [3:0] s_axi_mem_arqos,
+        input logic [ID_WIDTH-1:0] s_axi_mem_arid,
+
+        input logic s_axi_mem_rready,
+        output logic s_axi_mem_rvalid,
+        output logic [31:0] s_axi_mem_rdata,
+        output logic [1:0] s_axi_mem_rresp,
+        output logic s_axi_mem_rlast,
+        output logic [ID_WIDTH-1:0] s_axi_mem_rid,
+
+        output logic s_axi_mem_awready,
+        input logic s_axi_mem_awvalid,
+        input logic [31:0] s_axi_mem_awaddr,
+        input logic [7:0] s_axi_mem_awlen,
+        input logic [2:0] s_axi_mem_awsize,
+        input logic [1:0] s_axi_mem_awburst,
+        input logic [3:0] s_axi_mem_awcache,
+        input logic [2:0] s_axi_mem_awprot,
+        input logic s_axi_mem_awlock,
+        input logic [3:0] s_axi_mem_awqos,
+        input logic [ID_WIDTH-1:0] s_axi_mem_awid,
+
+        output logic s_axi_mem_wready,
+        input logic s_axi_mem_wvalid,
+        input logic [31:0] s_axi_mem_wdata,
+        input logic [3:0] s_axi_mem_wstrb,
+        input logic s_axi_mem_wlast,
+
+        input logic s_axi_mem_bready,
+        output logic s_axi_mem_bvalid,
+        output logic [1:0] s_axi_mem_bresp,
+        output logic [ID_WIDTH-1:0] s_axi_mem_bid,
+
+        //----------------------------------------------------------------
+        // S2: debugger System Bus Access (AXI4-Lite)
+        //----------------------------------------------------------------
+        input logic [31:0] s_axi_dbg_awaddr,
+        input logic [2:0] s_axi_dbg_awprot,
+        input logic s_axi_dbg_awvalid,
+        output logic s_axi_dbg_awready,
+        input logic [31:0] s_axi_dbg_wdata,
+        input logic [3:0] s_axi_dbg_wstrb,
+        input logic s_axi_dbg_wvalid,
+        output logic s_axi_dbg_wready,
+        output logic [1:0] s_axi_dbg_bresp,
+        output logic s_axi_dbg_bvalid,
+        input logic s_axi_dbg_bready,
+        input logic [31:0] s_axi_dbg_araddr,
+        input logic [2:0] s_axi_dbg_arprot,
+        input logic s_axi_dbg_arvalid,
+        output logic s_axi_dbg_arready,
+        output logic [31:0] s_axi_dbg_rdata,
+        output logic [1:0] s_axi_dbg_rresp,
+        output logic s_axi_dbg_rvalid,
+        input logic s_axi_dbg_rready,
+
+        //----------------------------------------------------------------
+        // M0: main RAM (AXI4)
+        //----------------------------------------------------------------
+        input logic m_axi_ram_arready,
+        output logic m_axi_ram_arvalid,
+        output logic [M_RAM_ADDR_WIDTH-1:0] m_axi_ram_araddr,
+        output logic [7:0] m_axi_ram_arlen,
+        output logic [2:0] m_axi_ram_arsize,
+        output logic [1:0] m_axi_ram_arburst,
+        output logic [3:0] m_axi_ram_arcache,
+        output logic [2:0] m_axi_ram_arprot,
+        output logic m_axi_ram_arlock,
+        output logic [3:0] m_axi_ram_arqos,
+        output logic [MST_ID_WIDTH-1:0] m_axi_ram_arid,
+
+        output logic m_axi_ram_rready,
+        input logic m_axi_ram_rvalid,
+        input logic [31:0] m_axi_ram_rdata,
+        input logic [1:0] m_axi_ram_rresp,
+        input logic m_axi_ram_rlast,
+        input logic [MST_ID_WIDTH-1:0] m_axi_ram_rid,
+
+        input logic m_axi_ram_awready,
+        output logic m_axi_ram_awvalid,
+        output logic [M_RAM_ADDR_WIDTH-1:0] m_axi_ram_awaddr,
+        output logic [7:0] m_axi_ram_awlen,
+        output logic [2:0] m_axi_ram_awsize,
+        output logic [1:0] m_axi_ram_awburst,
+        output logic [3:0] m_axi_ram_awcache,
+        output logic [2:0] m_axi_ram_awprot,
+        output logic m_axi_ram_awlock,
+        output logic [3:0] m_axi_ram_awqos,
+        output logic [MST_ID_WIDTH-1:0] m_axi_ram_awid,
+
+        input logic m_axi_ram_wready,
+        output logic m_axi_ram_wvalid,
+        output logic [31:0] m_axi_ram_wdata,
+        output logic [3:0] m_axi_ram_wstrb,
+        output logic m_axi_ram_wlast,
+
+        output logic m_axi_ram_bready,
+        input logic m_axi_ram_bvalid,
+        input logic [1:0] m_axi_ram_bresp,
+        input logic [MST_ID_WIDTH-1:0] m_axi_ram_bid,
+
+        //----------------------------------------------------------------
+        // M1: peripheral window (AXI4-Lite)
+        //----------------------------------------------------------------
+        output logic [M_PERIPH_ADDR_WIDTH-1:0] m_axi_periph_awaddr,
+        output logic [2:0] m_axi_periph_awprot,
+        output logic m_axi_periph_awvalid,
+        input logic m_axi_periph_awready,
+        output logic [31:0] m_axi_periph_wdata,
+        output logic [3:0] m_axi_periph_wstrb,
+        output logic m_axi_periph_wvalid,
+        input logic m_axi_periph_wready,
+        input logic [1:0] m_axi_periph_bresp,
+        input logic m_axi_periph_bvalid,
+        output logic m_axi_periph_bready,
+        output logic [M_PERIPH_ADDR_WIDTH-1:0] m_axi_periph_araddr,
+        output logic [2:0] m_axi_periph_arprot,
+        output logic m_axi_periph_arvalid,
+        input logic m_axi_periph_arready,
+        input logic [31:0] m_axi_periph_rdata,
+        input logic [1:0] m_axi_periph_rresp,
+        input logic m_axi_periph_rvalid,
+        output logic m_axi_periph_rready
+    );
+
+    localparam int unsigned NUM_SLV = 32'd3;
+    localparam int unsigned NUM_MST = 32'd2;
+
+    //------------------------------------------------------------------
+    // Channel and request/response types, slave side (ID_WIDTH) and master
+    // side (MST_ID_WIDTH). Field order and names match axi/typedef.svh,
+    // which is what axi_xbar's internals expect. Written out in full rather
+    // than generated by a macro: a `define inside a module is still global
+    // preprocessor state, and this file is packaged as Vivado IP alongside
+    // others.
+    //------------------------------------------------------------------
+    typedef logic [31:0] addr_t;
+    typedef logic [31:0] data_t;
+    typedef logic [3:0]  strb_t;
+    typedef logic        user_t;
+
+    typedef struct packed {
+        logic [ID_WIDTH-1:0] id;
+        addr_t               addr;
+        axi_pkg::len_t       len;
+        axi_pkg::size_t      size;
+        axi_pkg::burst_t     burst;
+        logic                lock;
+        axi_pkg::cache_t     cache;
+        axi_pkg::prot_t      prot;
+        axi_pkg::qos_t       qos;
+        axi_pkg::region_t    region;
+        axi_pkg::atop_t      atop;
+        user_t               user;
+    } slv_aw_chan_t;
+
+    typedef struct packed {
+        logic [MST_ID_WIDTH-1:0] id;
+        addr_t                   addr;
+        axi_pkg::len_t           len;
+        axi_pkg::size_t          size;
+        axi_pkg::burst_t         burst;
+        logic                    lock;
+        axi_pkg::cache_t         cache;
+        axi_pkg::prot_t          prot;
+        axi_pkg::qos_t           qos;
+        axi_pkg::region_t        region;
+        axi_pkg::atop_t          atop;
+        user_t                   user;
+    } mst_aw_chan_t;
+
+    typedef struct packed {
+        logic [ID_WIDTH-1:0] id;
+        addr_t               addr;
+        axi_pkg::len_t       len;
+        axi_pkg::size_t      size;
+        axi_pkg::burst_t     burst;
+        logic                lock;
+        axi_pkg::cache_t     cache;
+        axi_pkg::prot_t      prot;
+        axi_pkg::qos_t       qos;
+        axi_pkg::region_t    region;
+        user_t               user;
+    } slv_ar_chan_t;
+
+    typedef struct packed {
+        logic [MST_ID_WIDTH-1:0] id;
+        addr_t                   addr;
+        axi_pkg::len_t           len;
+        axi_pkg::size_t          size;
+        axi_pkg::burst_t         burst;
+        logic                    lock;
+        axi_pkg::cache_t         cache;
+        axi_pkg::prot_t          prot;
+        axi_pkg::qos_t           qos;
+        axi_pkg::region_t        region;
+        user_t                   user;
+    } mst_ar_chan_t;
+
+    typedef struct packed {
+        logic [ID_WIDTH-1:0] id;
+        axi_pkg::resp_t      resp;
+        user_t               user;
+    } slv_b_chan_t;
+
+    typedef struct packed {
+        logic [MST_ID_WIDTH-1:0] id;
+        axi_pkg::resp_t          resp;
+        user_t                   user;
+    } mst_b_chan_t;
+
+    typedef struct packed {
+        logic [ID_WIDTH-1:0] id;
+        data_t               data;
+        axi_pkg::resp_t      resp;
+        logic                last;
+        user_t               user;
+    } slv_r_chan_t;
+
+    typedef struct packed {
+        logic [MST_ID_WIDTH-1:0] id;
+        data_t                   data;
+        axi_pkg::resp_t          resp;
+        logic                    last;
+        user_t                   user;
+    } mst_r_chan_t;
+
+    typedef struct packed {
+        data_t data;
+        strb_t strb;
+        logic  last;
+        user_t user;
+    } w_chan_t;
+
+    typedef struct packed {
+        slv_aw_chan_t aw;
+        logic         aw_valid;
+        w_chan_t      w;
+        logic         w_valid;
+        logic         b_ready;
+        slv_ar_chan_t ar;
+        logic         ar_valid;
+        logic         r_ready;
+    } slv_req_t;
+
+    typedef struct packed {
+        logic        aw_ready;
+        logic        ar_ready;
+        logic        w_ready;
+        logic        b_valid;
+        slv_b_chan_t b;
+        logic        r_valid;
+        slv_r_chan_t r;
+    } slv_resp_t;
+
+    typedef struct packed {
+        mst_aw_chan_t aw;
+        logic         aw_valid;
+        w_chan_t      w;
+        logic         w_valid;
+        logic         b_ready;
+        mst_ar_chan_t ar;
+        logic         ar_valid;
+        logic         r_ready;
+    } mst_req_t;
+
+    typedef struct packed {
+        logic        aw_ready;
+        logic        ar_ready;
+        logic        w_ready;
+        logic        b_valid;
+        mst_b_chan_t b;
+        logic        r_valid;
+        mst_r_chan_t r;
+    } mst_resp_t;
+
+    // AXI4-Lite channel structs, for the two lite slave ports and the lite
+    // master port.
+    typedef struct packed {
+        addr_t          addr;
+        axi_pkg::prot_t prot;
+    } lite_aw_chan_t;
+
+    typedef struct packed {
+        data_t data;
+        strb_t strb;
+    } lite_w_chan_t;
+
+    typedef struct packed {
+        axi_pkg::resp_t resp;
+    } lite_b_chan_t;
+
+    typedef struct packed {
+        addr_t          addr;
+        axi_pkg::prot_t prot;
+    } lite_ar_chan_t;
+
+    typedef struct packed {
+        data_t          data;
+        axi_pkg::resp_t resp;
+    } lite_r_chan_t;
+
+    typedef struct packed {
+        lite_aw_chan_t aw;
+        logic          aw_valid;
+        lite_w_chan_t  w;
+        logic          w_valid;
+        logic          b_ready;
+        lite_ar_chan_t ar;
+        logic          ar_valid;
+        logic          r_ready;
+    } lite_req_t;
+
+    typedef struct packed {
+        logic         aw_ready;
+        logic         w_ready;
+        lite_b_chan_t b;
+        logic         b_valid;
+        logic         ar_ready;
+        lite_r_chan_t r;
+        logic         r_valid;
+    } lite_resp_t;
+
+    //------------------------------------------------------------------
+    // Crossbar configuration
+    //------------------------------------------------------------------
+    // LatencyMode cuts the address channels on both sides of the crossing.
+    // The decode-plus-arbitration path is the long combinational one; the data
+    // channels stay fall-through, so a transaction costs one extra cycle on
+    // its address and nothing per beat. If a build ever puts the critical path
+    // inside the crossbar, axi_pkg::CUT_ALL_PORTS is the next step up.
+    localparam axi_pkg::xbar_cfg_t XbarCfg = '{
+        NoSlvPorts:         32'(NUM_SLV),
+        NoMstPorts:         32'(NUM_MST),
+        MaxMstTrans:        32'(MAX_TRANS),
+        MaxSlvTrans:        32'(MAX_TRANS),
+        FallThrough:        1'b0,
+        LatencyMode:        axi_pkg::CUT_ALL_AX,
+        PipelineStages:     32'd0,
+        AxiIdWidthSlvPorts: 32'(ID_WIDTH),
+        AxiIdUsedSlvPorts:  32'(ID_BITS_USED),
+        UniqueIds:          1'b0,
+        AxiAddrWidth:       32'd32,
+        AxiDataWidth:       32'd32,
+        NoAddrRules:        32'd2
+    };
+
+    // Master port 0 is the RAM, master port 1 the peripheral window.
+    //   S0 (CPU peripherals) -> peripherals only
+    //   S1 (cached memory)   -> RAM only
+    //   S2 (debugger)        -> both
+    // Bit j of entry i is slave port i's access to master port j.
+    localparam bit [NUM_SLV-1:0][NUM_MST-1:0] XbarConnectivity = {
+        2'b11,  // S2 debugger
+        2'b01,  // S1 cached memory
+        2'b10   // S0 CPU peripherals
+    };
+
+    axi_pkg::xbar_rule_32_t [1:0] addr_map;
+    always_comb begin
+        addr_map[0] = '{idx: 32'd0,
+                        start_addr: RAM_BASE,
+                        end_addr:   RAM_BASE + RAM_SIZE};
+        addr_map[1] = '{idx: 32'd1,
+                        start_addr: PERIPH_BASE,
+                        end_addr:   PERIPH_BASE + PERIPH_SIZE};
+    end
+
+    slv_req_t  [NUM_SLV-1:0] slv_req;
+    slv_resp_t [NUM_SLV-1:0] slv_resp;
+    mst_req_t  [NUM_MST-1:0] mst_req;
+    mst_resp_t [NUM_MST-1:0] mst_resp;
+
+    //------------------------------------------------------------------
+    // S0: CPU peripheral bus, AXI4-Lite widened to AXI4
+    //------------------------------------------------------------------
+    lite_req_t  cpu_lite_req;
+    lite_resp_t cpu_lite_resp;
+
+    always_comb begin
+        cpu_lite_req = '0;
+        cpu_lite_req.aw.addr  = s_axi_cpu_awaddr;
+        cpu_lite_req.aw.prot  = s_axi_cpu_awprot;
+        cpu_lite_req.aw_valid = s_axi_cpu_awvalid;
+        cpu_lite_req.w.data   = s_axi_cpu_wdata;
+        cpu_lite_req.w.strb   = s_axi_cpu_wstrb;
+        cpu_lite_req.w_valid  = s_axi_cpu_wvalid;
+        cpu_lite_req.b_ready  = s_axi_cpu_bready;
+        cpu_lite_req.ar.addr  = s_axi_cpu_araddr;
+        cpu_lite_req.ar.prot  = s_axi_cpu_arprot;
+        cpu_lite_req.ar_valid = s_axi_cpu_arvalid;
+        cpu_lite_req.r_ready  = s_axi_cpu_rready;
+    end
+
+    assign s_axi_cpu_awready = cpu_lite_resp.aw_ready;
+    assign s_axi_cpu_wready  = cpu_lite_resp.w_ready;
+    assign s_axi_cpu_bresp   = cpu_lite_resp.b.resp;
+    assign s_axi_cpu_bvalid  = cpu_lite_resp.b_valid;
+    assign s_axi_cpu_arready = cpu_lite_resp.ar_ready;
+    assign s_axi_cpu_rdata   = cpu_lite_resp.r.data;
+    assign s_axi_cpu_rresp   = cpu_lite_resp.r.resp;
+    assign s_axi_cpu_rvalid  = cpu_lite_resp.r_valid;
+
+    axi_lite_to_axi #(
+        .AxiDataWidth (32),
+        .req_lite_t   (lite_req_t),
+        .resp_lite_t  (lite_resp_t),
+        .axi_req_t    (slv_req_t),
+        .axi_resp_t   (slv_resp_t)
+    ) cpu_lite_to_axi (
+        .slv_req_lite_i  (cpu_lite_req),
+        .slv_resp_lite_o (cpu_lite_resp),
+        .slv_aw_cache_i  (4'b0011),  // modifiable, bufferable
+        .slv_ar_cache_i  (4'b0011),
+        .mst_req_o       (slv_req[0]),
+        .mst_resp_i      (slv_resp[0])
+    );
+
+    //------------------------------------------------------------------
+    // S1: CPU cached memory, already AXI4
+    //------------------------------------------------------------------
+    always_comb begin
+        slv_req[1] = '0;
+
+        slv_req[1].aw.id     = s_axi_mem_awid;
+        slv_req[1].aw.addr   = s_axi_mem_awaddr;
+        slv_req[1].aw.len    = s_axi_mem_awlen;
+        slv_req[1].aw.size   = s_axi_mem_awsize;
+        slv_req[1].aw.burst  = s_axi_mem_awburst;
+        slv_req[1].aw.lock   = s_axi_mem_awlock;
+        slv_req[1].aw.cache  = s_axi_mem_awcache;
+        slv_req[1].aw.prot   = s_axi_mem_awprot;
+        slv_req[1].aw.qos    = s_axi_mem_awqos;
+        slv_req[1].aw_valid  = s_axi_mem_awvalid;
+
+        slv_req[1].w.data    = s_axi_mem_wdata;
+        slv_req[1].w.strb    = s_axi_mem_wstrb;
+        slv_req[1].w.last    = s_axi_mem_wlast;
+        slv_req[1].w_valid   = s_axi_mem_wvalid;
+
+        slv_req[1].b_ready   = s_axi_mem_bready;
+
+        slv_req[1].ar.id     = s_axi_mem_arid;
+        slv_req[1].ar.addr   = s_axi_mem_araddr;
+        slv_req[1].ar.len    = s_axi_mem_arlen;
+        slv_req[1].ar.size   = s_axi_mem_arsize;
+        slv_req[1].ar.burst  = s_axi_mem_arburst;
+        slv_req[1].ar.lock   = s_axi_mem_arlock;
+        slv_req[1].ar.cache  = s_axi_mem_arcache;
+        slv_req[1].ar.prot   = s_axi_mem_arprot;
+        slv_req[1].ar.qos    = s_axi_mem_arqos;
+        slv_req[1].ar_valid  = s_axi_mem_arvalid;
+
+        slv_req[1].r_ready   = s_axi_mem_rready;
+    end
+
+    assign s_axi_mem_awready = slv_resp[1].aw_ready;
+    assign s_axi_mem_wready  = slv_resp[1].w_ready;
+    assign s_axi_mem_bvalid  = slv_resp[1].b_valid;
+    assign s_axi_mem_bresp   = slv_resp[1].b.resp;
+    assign s_axi_mem_bid     = slv_resp[1].b.id;
+    assign s_axi_mem_arready = slv_resp[1].ar_ready;
+    assign s_axi_mem_rvalid  = slv_resp[1].r_valid;
+    assign s_axi_mem_rdata   = slv_resp[1].r.data;
+    assign s_axi_mem_rresp   = slv_resp[1].r.resp;
+    assign s_axi_mem_rlast   = slv_resp[1].r.last;
+    assign s_axi_mem_rid     = slv_resp[1].r.id;
+
+    //------------------------------------------------------------------
+    // S2: debugger System Bus Access, AXI4-Lite widened to AXI4
+    //------------------------------------------------------------------
+    lite_req_t  dbg_lite_req;
+    lite_resp_t dbg_lite_resp;
+
+    always_comb begin
+        dbg_lite_req = '0;
+        dbg_lite_req.aw.addr  = s_axi_dbg_awaddr;
+        dbg_lite_req.aw.prot  = s_axi_dbg_awprot;
+        dbg_lite_req.aw_valid = s_axi_dbg_awvalid;
+        dbg_lite_req.w.data   = s_axi_dbg_wdata;
+        dbg_lite_req.w.strb   = s_axi_dbg_wstrb;
+        dbg_lite_req.w_valid  = s_axi_dbg_wvalid;
+        dbg_lite_req.b_ready  = s_axi_dbg_bready;
+        dbg_lite_req.ar.addr  = s_axi_dbg_araddr;
+        dbg_lite_req.ar.prot  = s_axi_dbg_arprot;
+        dbg_lite_req.ar_valid = s_axi_dbg_arvalid;
+        dbg_lite_req.r_ready  = s_axi_dbg_rready;
+    end
+
+    assign s_axi_dbg_awready = dbg_lite_resp.aw_ready;
+    assign s_axi_dbg_wready  = dbg_lite_resp.w_ready;
+    assign s_axi_dbg_bresp   = dbg_lite_resp.b.resp;
+    assign s_axi_dbg_bvalid  = dbg_lite_resp.b_valid;
+    assign s_axi_dbg_arready = dbg_lite_resp.ar_ready;
+    assign s_axi_dbg_rdata   = dbg_lite_resp.r.data;
+    assign s_axi_dbg_rresp   = dbg_lite_resp.r.resp;
+    assign s_axi_dbg_rvalid  = dbg_lite_resp.r_valid;
+
+    axi_lite_to_axi #(
+        .AxiDataWidth (32),
+        .req_lite_t   (lite_req_t),
+        .resp_lite_t  (lite_resp_t),
+        .axi_req_t    (slv_req_t),
+        .axi_resp_t   (slv_resp_t)
+    ) dbg_lite_to_axi (
+        .slv_req_lite_i  (dbg_lite_req),
+        .slv_resp_lite_o (dbg_lite_resp),
+        .slv_aw_cache_i  (4'b0011),
+        .slv_ar_cache_i  (4'b0011),
+        .mst_req_o       (slv_req[2]),
+        .mst_resp_i      (slv_resp[2])
+    );
+
+    //------------------------------------------------------------------
+    // The crossbar
+    //------------------------------------------------------------------
+    // ATOPs are off: CVA5's AXI masters never issue atomic operations, and
+    // leaving them on would build an axi_atop_filter on every master port.
+    axi_xbar #(
+        .Cfg           (XbarCfg),
+        .ATOPs         (1'b0),
+        .Connectivity  (XbarConnectivity),
+        .slv_aw_chan_t (slv_aw_chan_t),
+        .mst_aw_chan_t (mst_aw_chan_t),
+        .w_chan_t      (w_chan_t),
+        .slv_b_chan_t  (slv_b_chan_t),
+        .mst_b_chan_t  (mst_b_chan_t),
+        .slv_ar_chan_t (slv_ar_chan_t),
+        .mst_ar_chan_t (mst_ar_chan_t),
+        .slv_r_chan_t  (slv_r_chan_t),
+        .mst_r_chan_t  (mst_r_chan_t),
+        .slv_req_t     (slv_req_t),
+        .slv_resp_t    (slv_resp_t),
+        .mst_req_t     (mst_req_t),
+        .mst_resp_t    (mst_resp_t),
+        .rule_t        (axi_pkg::xbar_rule_32_t)
+    ) xbar_inst (
+        .clk_i                 (clk),
+        .rst_ni                (rstn),
+        .test_i                (1'b0),
+        .slv_ports_req_i       (slv_req),
+        .slv_ports_resp_o      (slv_resp),
+        .mst_ports_req_o       (mst_req),
+        .mst_ports_resp_i      (mst_resp),
+        .addr_map_i            (addr_map),
+        .en_default_mst_port_i ('0),
+        .default_mst_port_i    ('0)
+    );
+
+    //------------------------------------------------------------------
+    // M0: main RAM, AXI4
+    //------------------------------------------------------------------
+    assign m_axi_ram_awid    = mst_req[0].aw.id;
+    assign m_axi_ram_awaddr  = mst_req[0].aw.addr[M_RAM_ADDR_WIDTH-1:0];
+    assign m_axi_ram_awlen   = mst_req[0].aw.len;
+    assign m_axi_ram_awsize  = mst_req[0].aw.size;
+    assign m_axi_ram_awburst = mst_req[0].aw.burst;
+    assign m_axi_ram_awcache = mst_req[0].aw.cache;
+    assign m_axi_ram_awprot  = mst_req[0].aw.prot;
+    assign m_axi_ram_awlock  = mst_req[0].aw.lock;
+    assign m_axi_ram_awqos   = mst_req[0].aw.qos;
+    assign m_axi_ram_awvalid = mst_req[0].aw_valid;
+
+    assign m_axi_ram_wdata   = mst_req[0].w.data;
+    assign m_axi_ram_wstrb   = mst_req[0].w.strb;
+    assign m_axi_ram_wlast   = mst_req[0].w.last;
+    assign m_axi_ram_wvalid  = mst_req[0].w_valid;
+
+    assign m_axi_ram_bready  = mst_req[0].b_ready;
+
+    assign m_axi_ram_arid    = mst_req[0].ar.id;
+    assign m_axi_ram_araddr  = mst_req[0].ar.addr[M_RAM_ADDR_WIDTH-1:0];
+    assign m_axi_ram_arlen   = mst_req[0].ar.len;
+    assign m_axi_ram_arsize  = mst_req[0].ar.size;
+    assign m_axi_ram_arburst = mst_req[0].ar.burst;
+    assign m_axi_ram_arcache = mst_req[0].ar.cache;
+    assign m_axi_ram_arprot  = mst_req[0].ar.prot;
+    assign m_axi_ram_arlock  = mst_req[0].ar.lock;
+    assign m_axi_ram_arqos   = mst_req[0].ar.qos;
+    assign m_axi_ram_arvalid = mst_req[0].ar_valid;
+
+    assign m_axi_ram_rready  = mst_req[0].r_ready;
+
+    always_comb begin
+        mst_resp[0] = '0;
+        mst_resp[0].aw_ready = m_axi_ram_awready;
+        mst_resp[0].w_ready  = m_axi_ram_wready;
+        mst_resp[0].b_valid  = m_axi_ram_bvalid;
+        mst_resp[0].b.id     = m_axi_ram_bid;
+        mst_resp[0].b.resp   = m_axi_ram_bresp;
+        mst_resp[0].ar_ready = m_axi_ram_arready;
+        mst_resp[0].r_valid  = m_axi_ram_rvalid;
+        mst_resp[0].r.id     = m_axi_ram_rid;
+        mst_resp[0].r.data   = m_axi_ram_rdata;
+        mst_resp[0].r.resp   = m_axi_ram_rresp;
+        mst_resp[0].r.last   = m_axi_ram_rlast;
+    end
+
+    //------------------------------------------------------------------
+    // M1: peripheral window, AXI4 narrowed to AXI4-Lite
+    //
+    // Only the two lite masters reach this port, so it never sees a burst in
+    // this design. axi_to_axi_lite handles one anyway, and it is the converter
+    // the APB bridge will sit behind later.
+    //------------------------------------------------------------------
+    lite_req_t  periph_lite_req;
+    lite_resp_t periph_lite_resp;
+
+    axi_to_axi_lite #(
+        .AxiAddrWidth    (32),
+        .AxiDataWidth    (32),
+        .AxiIdWidth      (MST_ID_WIDTH),
+        .AxiUserWidth    (1),
+        .AxiMaxWriteTxns (MAX_TRANS),
+        .AxiMaxReadTxns  (MAX_TRANS),
+        .FallThrough     (1'b1),
+        .full_req_t      (mst_req_t),
+        .full_resp_t     (mst_resp_t),
+        .lite_req_t      (lite_req_t),
+        .lite_resp_t     (lite_resp_t)
+    ) periph_to_lite (
+        .clk_i      (clk),
+        .rst_ni     (rstn),
+        .test_i     (1'b0),
+        .slv_req_i  (mst_req[1]),
+        .slv_resp_o (mst_resp[1]),
+        .mst_req_o  (periph_lite_req),
+        .mst_resp_i (periph_lite_resp)
+    );
+
+    assign m_axi_periph_awaddr  = periph_lite_req.aw.addr[M_PERIPH_ADDR_WIDTH-1:0];
+    assign m_axi_periph_awprot  = periph_lite_req.aw.prot;
+    assign m_axi_periph_awvalid = periph_lite_req.aw_valid;
+    assign m_axi_periph_wdata   = periph_lite_req.w.data;
+    assign m_axi_periph_wstrb   = periph_lite_req.w.strb;
+    assign m_axi_periph_wvalid  = periph_lite_req.w_valid;
+    assign m_axi_periph_bready  = periph_lite_req.b_ready;
+    assign m_axi_periph_araddr  = periph_lite_req.ar.addr[M_PERIPH_ADDR_WIDTH-1:0];
+    assign m_axi_periph_arprot  = periph_lite_req.ar.prot;
+    assign m_axi_periph_arvalid = periph_lite_req.ar_valid;
+    assign m_axi_periph_rready  = periph_lite_req.r_ready;
+
+    always_comb begin
+        periph_lite_resp = '0;
+        periph_lite_resp.aw_ready = m_axi_periph_awready;
+        periph_lite_resp.w_ready  = m_axi_periph_wready;
+        periph_lite_resp.b.resp   = m_axi_periph_bresp;
+        periph_lite_resp.b_valid  = m_axi_periph_bvalid;
+        periph_lite_resp.ar_ready = m_axi_periph_arready;
+        periph_lite_resp.r.data   = m_axi_periph_rdata;
+        periph_lite_resp.r.resp   = m_axi_periph_rresp;
+        periph_lite_resp.r_valid  = m_axi_periph_rvalid;
+    end
+
+endmodule

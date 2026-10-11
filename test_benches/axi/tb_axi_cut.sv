@@ -252,7 +252,8 @@ module tb_axi_cut;
                 s_awburst = 2'b01;
                 s_awcache = 4'b0011;
                 s_awid = id;
-                do step(); while (!s_awready);
+                while (!s_awready) step();
+                step();
                 s_awvalid = 0;
             end
             begin // W
@@ -261,14 +262,15 @@ module tb_axi_cut;
                     s_wdata = seed + i;
                     s_wstrb = 4'hF;
                     s_wlast = (i == len);
-                    do step(); while (!s_wready);
+                    while (!s_wready) step();
+                    step();
                     s_wvalid = 0;
                 end
                 s_wlast = 0;
             end
             begin // B
                 s_bready = 1;
-                do step(); while (!s_bvalid);
+                while (!s_bvalid) step();
                 expect_eq("write response id", s_bid, id);
                 expect_eq("write response resp", s_bresp, 2'b00);
                 expect_eq("aw addr forwarded", seen_awaddr, addr);
@@ -279,6 +281,7 @@ module tb_axi_cut;
                 expect_eq("aw prot default", m_awprot, 3'b000);
                 expect_eq("aw lock default", m_awlock, 1'b0);
                 expect_eq("aw qos default", m_awqos, 4'b0000);
+                step();
                 s_bready = 0;
             end
         join
@@ -295,17 +298,19 @@ module tb_axi_cut;
                 s_arburst = 2'b01;
                 s_arcache = 4'b0011;
                 s_arid = id;
-                do step(); while (!s_arready);
+                while (!s_arready) step();
+                step();
                 s_arvalid = 0;
             end
             begin // R
                 for (int unsigned i = 0; i <= len; i++) begin
                     s_rready = 1;
-                    do step(); while (!s_rvalid);
+                    while (!s_rvalid) step();
                     expect_eq($sformatf("read data beat %0d", i), s_rdata, seed + i);
                     expect_eq($sformatf("read id beat %0d", i), s_rid, id);
                     expect_eq($sformatf("read resp beat %0d", i), s_rresp, 2'b00);
                     expect_eq($sformatf("read last beat %0d", i), s_rlast, (i == len));
+                    step();
                     s_rready = 0;
                 end
                 expect_eq("ar addr forwarded", seen_araddr, addr);
@@ -380,9 +385,10 @@ module tb_axi_cut;
         // and the stalled transaction must still complete correctly
         for (int unsigned i = 0; i <= 3; i++) begin
             s_rready = 1;
-            do step(); while (!s_rvalid);
+            while (!s_rvalid) step();
             expect_eq($sformatf("post-stall read beat %0d", i), s_rdata, 32'h2222_0000 + i);
             expect_eq($sformatf("post-stall read id %0d", i), s_rid, 6'h2A);
+            step();
             s_rready = 0;
         end
 

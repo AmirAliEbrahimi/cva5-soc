@@ -16,19 +16,60 @@
 
 set openhw_repo ./vivado/ip_repo_openhw
 
-# Each entry: IP name -> source files, top module first.
+# Each entry: IP name -> source files, in compile order: packages and leaf
+# modules first, the wrapper (the IP's top) last. Verilator needs that order
+# and reads these lists through tools/ip-filelist.py, so that what is
+# simulated is exactly what is synthesised. Vivado is told the top module
+# explicitly below and does its own dependency analysis.
 #
-# The files under examples/fpga/vendor are generated include-free copies of
+# The files under examples/fpga/vendor are generated self-contained copies of
 # pulp-platform sources; see tools/vendor-pulp-sv.py for why they exist.
+#
+# Only one IP here may carry axi_pkg, or two packaged IPs in one block design
+# would both define it. The crossbar needs it (axi_xbar's configuration struct
+# is an axi_pkg type); cva5_axi_cut spells its channel structs out by hand
+# instead so that it does not.
 dict set openhw_ips cva5_axi_cut {
-    examples/fpga/axi/cva5_axi_cut.sv
-    examples/fpga/vendor/axi_cut.sv
-    third_party/common_cells/src/spill_register.sv
     third_party/common_cells/src/spill_register_flushable.sv
+    third_party/common_cells/src/spill_register.sv
+    examples/fpga/vendor/axi_cut.sv
+    examples/fpga/axi/cva5_axi_cut.sv
+}
+
+dict set openhw_ips cva5_axi_xbar {
+    third_party/axi/src/axi_pkg.sv
+    third_party/common_cells/src/cf_math_pkg.sv
+    third_party/common_cells/src/lzc.sv
+    third_party/common_cells/src/counter.sv
+    third_party/common_cells/src/delta_counter.sv
+    third_party/common_cells/src/rr_arb_tree.sv
+    third_party/common_cells/src/onehot_to_bin.sv
+    third_party/common_cells/src/addr_decode.sv
+    third_party/common_cells/src/id_queue.sv
+    third_party/common_cells/src/fifo_v3.sv
+    third_party/common_cells/src/deprecated/fifo_v2.sv
+    third_party/common_cells/src/spill_register_flushable.sv
+    third_party/common_cells/src/spill_register.sv
+    third_party/common_cells/src/stream_register.sv
+    third_party/axi/src/axi_err_slv.sv
+    third_party/axi/src/axi_id_prepend.sv
+    examples/fpga/vendor/axi_atop_filter.sv
+    examples/fpga/vendor/axi_burst_splitter_gran.sv
+    examples/fpga/vendor/axi_burst_splitter.sv
+    examples/fpga/vendor/axi_demux_simple.sv
+    examples/fpga/vendor/axi_demux.sv
+    examples/fpga/vendor/axi_mux.sv
+    examples/fpga/vendor/axi_multicut.sv
+    examples/fpga/vendor/axi_lite_to_axi.sv
+    examples/fpga/vendor/axi_to_axi_lite.sv
+    examples/fpga/vendor/axi_xbar_unmuxed.sv
+    examples/fpga/vendor/axi_xbar.sv
+    examples/fpga/axi/cva5_axi_xbar.sv
 }
 
 # AXI interfaces Vivado infers from the port names, to be bound to the clock.
 dict set openhw_busifs cva5_axi_cut {s_axi m_axi}
+dict set openhw_busifs cva5_axi_xbar {s_axi_cpu s_axi_mem s_axi_dbg m_axi_ram m_axi_periph}
 
 foreach ip [dict keys $openhw_ips] {
     set files [dict get $openhw_ips $ip]

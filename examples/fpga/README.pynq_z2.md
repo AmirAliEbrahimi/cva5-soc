@@ -48,8 +48,8 @@ and a GDB session. Only the MMCM (`clk_wiz`) is meant to stay Xilinx.
 | Xilinx IP              | replacement                        | state |
 |------------------------|------------------------------------|-------|
 | `axi_register_slice`   | `cva5_axi_cut` (pulp `axi_cut`)    | done  |
-| `axi_interconnect`     | `axi_xbar`                         | next  |
-| `axi_bram_ctrl`+`blk_mem_gen` | `axi_to_mem` + inferred BRAM | todo  |
+| `axi_interconnect`     | `cva5_axi_xbar` (pulp `axi_xbar`)  | done  |
+| `axi_bram_ctrl`+`blk_mem_gen` | `axi_to_mem` + inferred BRAM | next  |
 | `axi_uartlite`         | `axi_lite_to_apb` + `apb_uart`     | todo  |
 | —                      | `clint`, simple interrupt controller | todo |
 | —                      | `apb_spi_master` (4 chip selects)  | todo  |
@@ -63,7 +63,15 @@ generates the include-free copies in `vendor/`, because the IP packager
 flattens sources and the pulp `` `include `` paths then cannot resolve.
 
 Each block has a Verilator testbench under `test_benches/axi/`; run
-`test_benches/axi/run_cut.sh` before spending a synthesis run.
+`run_cut.sh` and `run_xbar.sh` before spending a synthesis run. Both take
+their file list from `package_openhw_ips.tcl` via `tools/ip-filelist.py`, so
+what is simulated is exactly what is synthesised.
+
+From the crossbar onwards the address decode lives in the RTL, as parameters
+taken from `examples/sw/soc.h`, not in the Vivado address editor. An address
+in no window, or a master reaching for a slave it is not wired to, returns a
+DECERR instead of landing somewhere unexpected. The address segments the
+block design still shows are bookkeeping for point-to-point links.
 
 ## Pin map (`xc7z020clg400-1`)
 
