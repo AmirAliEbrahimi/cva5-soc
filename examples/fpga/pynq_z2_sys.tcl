@@ -76,10 +76,25 @@ connect_bd_net $sys_clk  [get_bd_pins axi_ram_0/clk]
 connect_bd_net $sys_rstn [get_bd_pins axi_ram_0/rstn]
 
 # ---- Register slice on the cached path ------------------------------------
-# CVA5's AXI adapter computes arvalid combinationally out of its arbiter FIFO
-# and the crossbar grants in the same cycle; without a break that path misses
-# 100 MHz. One extra cycle on a line fill is irrelevant next to the BRAM
-# access itself.
+# Load bearing. Do not remove without re-reading this.
+#
+# It was originally added because CVA5's AXI adapter computes arvalid
+# combinationally out of its arbiter FIFO and the Xilinx interconnect granted
+# in the same cycle. That interconnect is gone, and the crossbar's
+# LatencyMode (CUT_SLV_AX) registers AW and AR at its slave ports, so that
+# reason no longer applies -- but the slice is still required, for the
+# opposite direction.
+#
+# CUT_SLV_AX cuts the address channels only: R is fall-through across the
+# whole crossbar. CVA5's cache consumes rvalid straight into the fetch path,
+# so without a break here the RAM's read-valid reaches the branch
+# predictor's RAM address in the same cycle. Measured on hardware with the
+# slice removed: 9.67 ns over 11 levels, 81% of it routing, from
+# axi_ram_0/.../rskid/ro_valid_reg to bp_block/.../addr_table/ADDRARDADDR.
+#
+# axi_cut registers all five channels, which is what makes it the right
+# block here rather than an address-only cut. One extra cycle on a line fill
+# is irrelevant next to the BRAM access itself.
 #
 # cva5_axi_cut wraps pulp-platform's axi_cut and replaces Xilinx's
 # axi_register_slice; package it first with package_openhw_ips.tcl.
