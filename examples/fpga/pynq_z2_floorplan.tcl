@@ -71,20 +71,26 @@ if {[llength $missing] > 0} {
            list the real names with: get_cells soc_i/*"
 }
 
-set tenant_cells [list]
-set tenant_luts  0
-set tenant_ffs   0
-set tenant_bram  0
+# Counted with the primitive filter inside get_cells rather than by running
+# Vivado's `filter` over a saved list. A Tcl variable holds cell *names*, not
+# cell objects, and filter rejects those with
+#   [Common 17-161] Invalid option value '<name>' specified for 'object'.
+set tenant_luts 0
+set tenant_ffs  0
+set tenant_bram 0
+
+proc cva5_count {scope primitive} {
+    return [llength [get_cells -quiet -hierarchical \
+        -filter "NAME =~ $scope/* && PRIMITIVE_TYPE =~ $primitive"]]
+}
 
 foreach t $tenants {
-    set cells [get_cells -quiet -hierarchical -filter "NAME =~ $t/*"]
-    set luts  [llength [filter -quiet $cells {PRIMITIVE_TYPE =~ CLB.LUT.*}]]
-    set ffs   [llength [filter -quiet $cells {PRIMITIVE_TYPE =~ REGISTER.*}]]
-    set bram  [llength [filter -quiet $cells {PRIMITIVE_TYPE =~ BMEM.*}]]
+    set luts [cva5_count $t CLB.LUT.*]
+    set ffs  [cva5_count $t REGISTER.*]
+    set bram [cva5_count $t BMEM.*]
 
     puts [format "floorplan: %-24s %5d LUT  %5d FF  %4d BRAM" $t $luts $ffs $bram]
 
-    lappend tenant_cells [get_cells $t]
     incr tenant_luts $luts
     incr tenant_ffs  $ffs
     incr tenant_bram $bram
@@ -98,19 +104,13 @@ if {$tenant_luts == 0 && $tenant_bram == 0} {
 #------------------------------------------------------------------------------
 # Measure the device's clock regions once.
 #------------------------------------------------------------------------------
-proc cva5_region_capacity {} {
-    set cap [dict create]
-    foreach type {SLICE RAMB36} {
-        foreach s [get_sites -quiet -filter "SITE_TYPE =~ ${type}*"] {
-            set r [get_property -quiet CLOCK_REGION [get_sites $s]]
-            if {$r eq ""} { continue }
-            dict incr cap "$r,$type"
-        }
-    }
-    return $cap
+# One filtered query per region and site type -- a dozen calls -- rather than
+# a get_property per site, which would be tens of thousands of calls on this
+# part.
+proc cva5_region_count {region type} {
+    return [llength [get_sites -quiet \
+        -filter "CLOCK_REGION == $region && SITE_TYPE =~ ${type}*"]]
 }
-
-set cap [cva5_region_capacity]
 
 # Order the regions column-major -- all of X0 bottom-to-top, then all of X1 --
 # so the tenants are taken as a vertical strip down one side rather than a
@@ -155,8 +155,8 @@ set got_bram    0
 
 foreach entry $regions {
     lassign $entry x y name
-    set s [expr {[dict exists $cap "$name,SLICE"]  ? [dict get $cap "$name,SLICE"]  : 0}]
-    set b [expr {[dict exists $cap "$name,RAMB36"] ? [dict get $cap "$name,RAMB36"] : 0}]
+    set s [cva5_region_count $name SLICE]
+    set b [cva5_region_count $name RAMB36]
     if {$s == 0 && $b == 0} {
         continue
     }
@@ -192,14 +192,16 @@ create_pblock $pb
 foreach name $chosen {
     resize_pblock $pb -add "CLOCKREGION_$name"
 }
-add_cells_to_pblock $pb $tenant_cells
+# Built fresh here rather than carried in a variable, for the same reason as
+# the counts above: add_cells_to_pblock wants cell objects, not names.
+add_cells_to_pblock $pb [get_cells $tenants]
 
 # Leave the region open to anything the placer wants to put there as well.
 # The point is to pull the tenants away from the core, not to reserve silicon.
 set_property EXCLUDE_PLACEMENT 0  [get_pblocks $pb]
 set_property CONTAIN_ROUTING  0   [get_pblocks $pb]
 
-puts "floorplan: $pb constrains [llength $tenant_cells] block design cells;\
+puts "floorplan: $pb constrains [llength $tenants] block design cells;\
       cva5_top_0 is deliberately left unconstrained."
 puts "floorplan: after implementation, check the split with:"
 puts "floorplan:   report_utilization -pblocks \[get_pblocks $pb\]"
