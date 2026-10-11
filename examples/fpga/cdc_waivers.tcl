@@ -68,6 +68,7 @@ holding register stable for the whole handshake and has no synchroniser by\
 design. Bounded by set_max_delay -datapath_only 10.000 in\
 pynq_z2_jtag.xdc, against a 3-stage (30 ns) synchronisation budget."
 
+# report_cdc entries.
 foreach id {CDC-1 CDC-4} {
     if {[catch {
         create_waiver -type CDC -id $id \
@@ -82,7 +83,32 @@ foreach id {CDC-1 CDC-4} {
     }
 }
 
+# The methodology check is a separate report with its own waiver type.
+# TIMING-1 is the one that shows up in the implementation log -- waiving
+# CDC-1 and CDC-4 above does not touch it.
+if {[catch {
+    create_waiver -type METHODOLOGY -id {TIMING-1} \
+        -from $cdc_src -to $cdc_dst \
+        -user "cva5" \
+        -description $desc
+} err]} {
+    puts "cdc_waivers: TIMING-1 waiver FAILED: $err"
+    puts "cdc_waivers: if -from/-to is rejected here, try without them --"
+    puts "             some methodology checks take no object scope."
+} else {
+    puts "cdc_waivers: TIMING-1 waived"
+}
+
 puts ""
-puts "cdc_waivers: re-running report_cdc -- CDC-1 and CDC-4 should now be"
-puts "             absent or marked waived, and CDC-3/CDC-15 unchanged."
+puts "cdc_waivers: report_cdc -- CDC-1 and CDC-4 should now be absent or"
+puts "             marked waived, CDC-3/CDC-15 unchanged."
 report_cdc -no_header
+
+puts ""
+puts "cdc_waivers: report_methodology -- TIMING-1 should be gone."
+puts "             Note this only cleans the report in this session. For the"
+puts "             warning to disappear from an implementation run, these"
+puts "             waivers have to be applied during the run; once the lines"
+puts "             above succeed, they go into an XDC scoped the same way as"
+puts "             pynq_z2_jtag.xdc."
+report_methodology -quiet
