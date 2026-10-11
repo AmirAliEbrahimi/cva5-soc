@@ -71,23 +71,34 @@ if {[llength $missing] > 0} {
            list the real names with: get_cells soc_i/*"
 }
 
-# Counted with the primitive filter inside get_cells rather than by running
-# Vivado's `filter` over a saved list. A Tcl variable holds cell *names*, not
-# cell objects, and filter rejects those with
+# Counted with the filter inside get_cells rather than by running Vivado's
+# `filter` over a saved list. A Tcl variable holds cell *names*, not cell
+# objects, and filter rejects those with
 #   [Common 17-161] Invalid option value '<name>' specified for 'object'.
+#
+# Matched on REF_NAME, the library cell name, rather than PRIMITIVE_TYPE.
+# PRIMITIVE_TYPE is a three-field string whose group names are not what they
+# look like -- CLB.LUT.* and REGISTER.* both match nothing on 7-series -- while
+# REF_NAME is simply LUT6, FDRE, RAMB36E1 and so on.
+#
+# The LUT tally includes distributed RAM and SRLs, because those occupy LUT
+# sites too: this design has 181 of them (the Unisim transformation summary in
+# the implementation log lists RAM32M, RAM64M and friends), so leaving them out
+# would undersize the region.
 set tenant_luts 0
 set tenant_ffs  0
 set tenant_bram 0
 
-proc cva5_count {scope primitive} {
+proc cva5_count {scope refpattern} {
     return [llength [get_cells -quiet -hierarchical \
-        -filter "NAME =~ $scope/* && PRIMITIVE_TYPE =~ $primitive"]]
+        -filter "NAME =~ $scope/* && REF_NAME =~ $refpattern"]]
 }
 
 foreach t $tenants {
-    set luts [cva5_count $t CLB.LUT.*]
-    set ffs  [cva5_count $t REGISTER.*]
-    set bram [cva5_count $t BMEM.*]
+    set luts [expr {[cva5_count $t LUT*]  + [cva5_count $t RAMD*] + \
+                    [cva5_count $t RAMS*] + [cva5_count $t SRL*]}]
+    set ffs  [cva5_count $t FD*]
+    set bram [cva5_count $t RAMB*]
 
     puts [format "floorplan: %-24s %5d LUT  %5d FF  %4d BRAM" $t $luts $ffs $bram]
 
@@ -96,20 +107,35 @@ foreach t $tenants {
     incr tenant_bram $bram
 }
 
-if {$tenant_luts == 0 && $tenant_bram == 0} {
-    error "floorplan: the tenant cells hold no LUTs or block RAMs -- the\
-           netlist is probably not linked yet"
+# Every one of these blocks has AXI logic in it, so a zero LUT tally means the
+# filter is wrong, not that the block is empty. The previous version only
+# failed when BOTH the LUT and block RAM tallies were zero, which let a broken
+# LUT filter through on the strength of the RAM's 32 block RAMs.
+if {$tenant_luts == 0} {
+    error "floorplan: counted 0 LUTs across all tenants, which cannot be\
+           right. The REF_NAME filter is probably not matching -- check with:\
+           get_cells -hierarchical -filter {NAME =~ soc_i/axi_xbar_0/* &&\
+           REF_NAME =~ LUT*}"
+}
+if {$tenant_ffs == 0} {
+    error "floorplan: counted 0 flops across all tenants -- see the note above"
 }
 
 #------------------------------------------------------------------------------
 # Measure the device's clock regions once.
 #------------------------------------------------------------------------------
-# One filtered query per region and site type -- a dozen calls -- rather than
+# One filtered query per region and site kind -- a dozen calls -- rather than
 # a get_property per site, which would be tens of thousands of calls on this
 # part.
-proc cva5_region_count {region type} {
+#
+# Matched on the site NAME prefix, not SITE_TYPE. A 7-series block RAM site is
+# typed RAMBFIFO36E1, so SITE_TYPE =~ RAMB36* silently finds nothing; the site
+# is still *named* RAMB36_X2Y11, which is what LOC reports. Counting by name
+# also avoids double counting, since the RAMB18E1 sites at a given tile are an
+# alternative to the RAMBFIFO36E1 site rather than additional to it.
+proc cva5_region_count {region namepattern} {
     return [llength [get_sites -quiet \
-        -filter "CLOCK_REGION == $region && SITE_TYPE =~ ${type}*"]]
+        -filter "CLOCK_REGION == $region && NAME =~ ${namepattern}"]]
 }
 
 # Order the regions column-major -- all of X0 bottom-to-top, then all of X1 --
@@ -155,8 +181,8 @@ set got_bram    0
 
 foreach entry $regions {
     lassign $entry x y name
-    set s [cva5_region_count $name SLICE]
-    set b [cva5_region_count $name RAMB36]
+    set s [cva5_region_count $name SLICE_*]
+    set b [cva5_region_count $name RAMB36_*]
     if {$s == 0 && $b == 0} {
         continue
     }
