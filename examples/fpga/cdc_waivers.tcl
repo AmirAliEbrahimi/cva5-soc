@@ -92,9 +92,33 @@ holding register stable for the whole handshake and has no synchroniser by\
 design. Bounded by set_max_delay -datapath_only 10.000 in\
 pynq_z2_jtag.xdc, against a 3-stage (30 ns) synchronisation budget."
 
+# Re-sourcing this in the same session otherwise warns about duplicate IDs
+# (Vivado_Tcl 4-935) and leaves the old, possibly wider, waiver in place.
+set stale [get_waivers -quiet -filter {USER == "cva5"}]
+if {[llength $stale] > 0} {
+    puts "cdc_waivers: removing [llength $stale] waiver(s) from a previous run"
+    delete_waivers $stale
+}
+
 # report_cdc entries.
 foreach id {CDC-1 CDC-4} {
     cva5_waive CDC $id $cdc_src $cdc_dst $desc
+}
+
+# The methodology report is a separate report with its own waiver type.
+# TIMING-9 ("Unknown CDC Logic") is the check that fires here: an
+# asynchronous crossing covered by set_max_delay -datapath_only with no
+# two-flop synchroniser on the capture side, which is precisely the dmi_cdc
+# payload register described above. It takes no object scoping at all -- its
+# message is per clock pair, not per endpoint, which is why create_waiver
+# rejected -from/-to with Vivado_Tcl 4-903.
+if {![catch {
+    create_waiver -type METHODOLOGY -id {TIMING-9} \
+        -user "cva5" -description $desc
+} err]} {
+    puts "cdc_waivers: TIMING-9 waived (no object scope; the check is per clock pair)"
+} else {
+    puts "cdc_waivers: TIMING-9 waiver FAILED: $err"
 }
 
 puts ""
@@ -103,31 +127,21 @@ puts "             marked waived, CDC-3/CDC-15 unchanged."
 report_cdc -no_header
 
 #------------------------------------------------------------------------------
-# The methodology report is separate, with its own waiver type and its own
-# option set -- create_waiver rejects -from/-to for anything but CDC
-# ("Vivado_Tcl 4-903 ... should not be combined with -type or -id").
-#
-# No methodology waiver is created here yet, deliberately. The warning in the
-# implementation log reads "TIMING #1 Warning", which is a *count* in the
-# TIMING category, not the rule ID TIMING-1 -- UG906 lists TIMING-1 as
-# "Invalid Clock Waveform on Clock Modifying Block", which is a different
-# check altogether. Waiving a rule ID inferred from a count is how you end up
-# silently waiving nothing, or worse, something real.
-#
-# So: print the actual rule IDs. Writing the waiver is a one-liner once the ID
-# below is known, and it costs no implementation run to find out.
+# Whatever is left in the methodology report, with its check ID. The ID comes
+# from the violation object's own name (e.g. TIMING-9#1); the CHECK property
+# carries it too, while RULE does not exist and silently returns empty.
 #------------------------------------------------------------------------------
 puts ""
-puts "cdc_waivers: methodology violations, by rule ID --"
+puts "cdc_waivers: remaining methodology violations --"
 report_methodology -quiet -name cva5_meth
 
 set meth [get_methodology_violations -quiet]
 if {[llength $meth] == 0} {
-    puts "cdc_waivers:   none reported on this netlist."
+    puts "cdc_waivers:   none. TIMING-9 is waived."
 } else {
     foreach v $meth {
-        puts [format "cdc_waivers:   %-14s %-9s %s" \
-            [get_property -quiet RULE $v] \
+        puts [format "cdc_waivers:   %-12s %-9s %s" \
+            [get_property -quiet CHECK $v] \
             [get_property -quiet SEVERITY $v] \
             [get_property -quiet DESCRIPTION $v]]
     }
