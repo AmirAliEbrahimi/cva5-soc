@@ -1,0 +1,88 @@
+#==============================================================================
+# CDC waivers for riscv-dbg's clock-domain crossing.
+#
+#   open the implemented design, then:
+#     source ./examples/fpga/cdc_waivers.tcl
+#
+# Deliberately NOT part of the build. A waiver is a recorded engineering
+# judgement, so it should be proven against a real netlist before it goes
+# anywhere near an implementation run -- and a bad waiver line in an XDC
+# costs a whole run. Once this reports clean, moving it into pynq_z2_sys.tcl
+# alongside pynq_z2_jtag.xdc is a two-line change.
+#
+# WHAT IS BEING WAIVED, AND WHY
+#
+# report_cdc on this design shows (counts from the xc7z020 build):
+#
+#   CDC-1   Critical  775  1-bit unknown CDC circuitry
+#   CDC-3   Info       14  1-bit synchronized with ASYNC_REG property
+#   CDC-4   Critical    5  Multi-bit unknown CDC circuitry
+#   CDC-15  Warning    68  Clock enable controlled CDC structure detected
+#
+# The 775 is fan-out, not 775 crossings: grouped by source register there are
+# about six, each reaching hundreds of debug CSR clock-enable pins
+# (progbuf_q_reg alone is 256 rows).
+#
+# All of them are riscv-dbg's dmi_cdc, a two-phase handshake:
+#
+#   - the req/ack tokens go through 3-stage synchronisers carrying
+#     (* async_reg = "true" *). Vivado recognises these -- they are the 14
+#     CDC-3 Info entries.
+#   - the payload is a holding register, stable for the whole handshake and
+#     released only once the synchronised request arrives. It deliberately
+#     has no synchroniser; adding one would break the protocol rather than
+#     improve it. Vivado's check only matches two flops on the data path, so
+#     it classifies the payload as "unknown".
+#
+# What makes the payload safe is that it must land before the request clears
+# three stages of synchronisation. pynq_z2_jtag.xdc bounds it with
+# set_max_delay -datapath_only 10.000 -- one system clock, inside the three
+# the synchroniser takes. Every row in report_cdc shows
+# "Exception: Max Delay Datapath Only", confirming the constraint covers
+# them. Under the set_clock_groups this file originally used, that path was
+# not bounded at all.
+#
+# The waivers are scoped to sources inside i_dmi_cdc so that a genuine
+# unprotected crossing introduced anywhere else still reports.
+#==============================================================================
+
+if {[llength [get_cells -quiet -hierarchical -filter {REF_NAME == BSCANE2}]] == 0} {
+    error "no netlist open, or no debug module: open the implemented design first"
+}
+
+# ---- The handshake payload registers inside dmi_cdc -------------------------
+set cdc_src [get_pins -quiet -hierarchical -filter {NAME =~ *i_dmi_cdc/*data_src_q_reg*/C}]
+set cdc_dst [get_pins -quiet -hierarchical -filter {NAME =~ *debug/*}]
+
+puts "cdc_waivers: [llength $cdc_src] source pins inside i_dmi_cdc"
+puts "cdc_waivers: [llength $cdc_dst] candidate destination pins in the debug subsystem"
+
+if {[llength $cdc_src] == 0} {
+    error "found no data_src_q_reg pins under i_dmi_cdc -- check the hierarchy with:\
+           get_pins -hierarchical -filter {NAME =~ *i_dmi_cdc*}"
+}
+
+set desc "riscv-dbg dmi_cdc two-phase handshake. The req/ack tokens use\
+3-stage ASYNC_REG synchronisers (reported as CDC-3); the payload is a\
+holding register stable for the whole handshake and has no synchroniser by\
+design. Bounded by set_max_delay -datapath_only 10.000 in\
+pynq_z2_jtag.xdc, against a 3-stage (30 ns) synchronisation budget."
+
+foreach id {CDC-1 CDC-4} {
+    if {[catch {
+        create_waiver -type CDC -id $id \
+            -from $cdc_src -to $cdc_dst \
+            -user "cva5" \
+            -description $desc
+    } err]} {
+        puts "cdc_waivers: $id waiver FAILED: $err"
+        puts "cdc_waivers: report this line; the -from/-to form may need adjusting"
+    } else {
+        puts "cdc_waivers: $id waived"
+    }
+}
+
+puts ""
+puts "cdc_waivers: re-running report_cdc -- CDC-1 and CDC-4 should now be"
+puts "             absent or marked waived, and CDC-3/CDC-15 unchanged."
+report_cdc -no_header
