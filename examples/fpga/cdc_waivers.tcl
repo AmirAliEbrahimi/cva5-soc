@@ -35,12 +35,19 @@
 #     it classifies the payload as "unknown".
 #
 # What makes the payload safe is that it must land before the request clears
-# three stages of synchronisation. pynq_z2_jtag.xdc bounds it with
-# set_max_delay -datapath_only 10.000 -- one system clock, inside the three
-# the synchroniser takes. Every row in report_cdc shows
-# "Exception: Max Delay Datapath Only", confirming the constraint covers
-# them. Under the set_clock_groups this file originally used, that path was
-# not bounded at all.
+# three stages of synchronisation, and that the source cannot change it until
+# the acknowledge returns (cdc_2phase_clearable.sv:255 and 319-322).
+#
+# pynq_z2_jtag.xdc bounds those paths with the constraint the module itself
+# asks for: max_delay of min_period(src,dst) through async_req, async_ack and
+# async_data, named via the (* dont_touch *) nets. That is narrower than the
+# clock-to-clock set_max_delay -datapath_only used earlier, and it is what
+# upstream's own synthesis script writes.
+#
+# Run this script to see how report_cdc classifies the result. If the
+# methodology check is gone, these waivers are unnecessary and should not be
+# created -- they only exist for the case where the narrow constraint is not
+# enough.
 #
 # The waivers are scoped to sources inside i_dmi_cdc so that a genuine
 # unprotected crossing introduced anywhere else still reports.

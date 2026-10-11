@@ -36,20 +36,46 @@ create_clock -name cva5_tck -period 40.000 \
         -of_objects [get_cells -hierarchical i_tap_dtmcs]]
 
 # ---- Crossing between TCK and the system clock ------------------------------
-# riscv-dbg crosses the two domains with dmi_cdc, a two-phase handshake: the
-# request and acknowledge tokens go through two-flop synchronisers and the
-# payload sits in a holding register that is stable for the whole handshake.
-# So the two clocks must not be timed against each other -- but the payload
-# still has to arrive before the receiver's synchroniser releases it, which a
-# clock group would not enforce because it drops the paths from analysis
-# altogether.
+# This is the constraint cdc_2phase_clearable asks for, in its own words
+# (common_cells/src/cdc_2phase_clearable.sv:16):
 #
-# set_max_delay -datapath_only is the constraint that matches this structure:
-# it ignores the clock relationship, as a clock group would, while still
-# bounding the data path. 10 ns is one system clock, comfortably inside the
-# two system clocks the token synchroniser takes, and trivially met given TCK
-# is at least four times slower.
-set_max_delay -datapath_only -from [get_clocks cva5_tck] \
-    -to [get_clocks -filter {NAME != cva5_tck}] 10.000
-set_max_delay -datapath_only -from [get_clocks -filter {NAME != cva5_tck}] \
-    -to [get_clocks cva5_tck] 10.000
+#   CONSTRAINT: Requires max_delay of min_period(src_clk_i, dst_clk_i) through
+#   the paths async_req, async_ack, async_data.
+#
+# min_period here is the 10 ns system clock, not the 40 ns TCK. Those three
+# nets carry (* dont_touch = "true" *) (lines 86-88 of that file) precisely so
+# that they survive synthesis and can be constrained by name, which is the
+# hook this uses. Upstream's own synthesis script does the same thing
+# (common_cells/test/cdc_2phase_synth.tcl).
+#
+# Why this replaced a clock-to-clock constraint: the previous version bounded
+# every path between the TCK and system clock domains with
+# set_max_delay -datapath_only. The value was right but the scope was far
+# wider than the CDC, and it is also what provoked the methodology check --
+# "Unknown CDC Logic" fires on a crossing covered by set_false_path,
+# set_clock_groups or set_max_delay -datapath_only with no two-flop
+# synchroniser on the capture side. A plain set_max_delay on named paths is
+# none of those three, so this form should satisfy the module's requirement
+# without tripping the check.
+#
+# On the structure itself: the payload genuinely has no synchroniser, and
+# that is correct rather than an omission. dmi_cdc carries a 41-bit
+# dm::dmi_req_t; synchronising a bus bit-by-bit would let bits resolve
+# independently and latch a word mixing old and new values. Instead the
+# handshake holds the payload stable and samples it only on the edge of the
+# synchronised request (cdc_2phase_clearable.sv:319-322), after three
+# synchroniser stages, while the source cannot change it until the
+# acknowledge returns (line 255). Three stages are enforced at elaboration
+# (line 92).
+#
+# If these paths now report setup violations, Vivado is including the
+# (meaningless) clock relationship between two unrelated clocks. Adding
+# -datapath_only back fixes that and reinstates the methodology warning;
+# that is the trade, and it is visible in the same run.
+set_max_delay 10.000 \
+    -from [get_pins -quiet -of_objects \
+              [get_nets -quiet -hierarchical -filter {NAME =~ *i_dmi_cdc/*async_*}] \
+              -filter {DIRECTION == OUT}] \
+    -to   [get_pins -quiet -of_objects \
+              [get_nets -quiet -hierarchical -filter {NAME =~ *i_dmi_cdc/*async_*}] \
+              -filter {DIRECTION == IN}]
