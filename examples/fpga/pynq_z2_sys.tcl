@@ -172,20 +172,5 @@ add_files -fileset constrs_1 -norecurse ./examples/fpga/pynq_z2_cva5.xdc
 add_files -fileset constrs_1 -norecurse ./examples/fpga/pynq_z2_jtag.xdc
 set_property USED_IN {implementation} [get_files pynq_z2_jtag.xdc]
 
-# ---- Floorplan ------------------------------------------------------------
-# A pre-place hook rather than an XDC: it sizes the region from the device's
-# clock regions and from the real cell counts, which an XDC cannot do. Keeps
-# the AXI blocks that replaced the Xilinx IPs out of the core's way; the core
-# itself is left unconstrained. See the header of the script for the timing
-# evidence behind it.
-#
-# Added to utils_1 as well as named as the hook. Without that Vivado warns
-# (Runs 36-537) that the script is not part of the project and will be left
-# out of an archive -- harmless for the run itself, but it means a project
-# archive would silently lose the floorplan.
-add_files -fileset utils_1 -norecurse ./examples/fpga/pynq_z2_floorplan.tcl
-set_property STEPS.PLACE_DESIGN.TCL.PRE \
-    [file normalize ./examples/fpga/pynq_z2_floorplan.tcl] [get_runs impl_1]
-
 #---- Close the project ----------------------------------------------------------
 close_project

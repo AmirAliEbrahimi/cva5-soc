@@ -13,7 +13,6 @@ block RAM, with an AXI UART Lite for console output. A single slide switch
 | `pynq_z2_sys.tcl`             | builds the SoC block design (clock, reset, CVA5, AXI UART Lite) + XDC    |
 | `pynq_z2_cva5.xdc`            | pin constraints — reset switch and PMOD UART                            |
 | `pynq_z2_jtag.xdc`            | TCK timing for the debug module (implementation only)                   |
-| `pynq_z2_floorplan.tcl`       | floorplan for the AXI blocks; pre-place hook on `impl_1`                 |
 | `axi/`                        | flat-port wrappers round the pulp-platform AXI blocks                   |
 | `vendor/`                     | generated include-free copies of pulp sources (`tools/vendor-pulp-sv.py`)|
 
@@ -76,43 +75,43 @@ Each block has a Verilator testbench under `test_benches/axi/`; run
 their file list from `package_openhw_ips.tcl` via `tools/ip-filelist.py`, so
 what is simulated is exactly what is synthesised.
 
-## Floorplan
+## Timing at 100 MHz: what has been measured
 
-The design's critical path is CVA5's fetch-to-predictor recurrence — the I$
-tag bank's read, through the tag compare, the early branch flush and the PC
-select, into the branch predictor table's read address. Every cell in it is
-core logic, and on the routed design it is **74% routing**: of the 6.888 ns
-left after the two block RAM primitives (2.454 ns CLK-to-out at the launch,
-0.566 ns address setup at the capture) and 0.092 ns of uncertainty and skew,
-5.145 ns is net delay and only 1.766 ns is the nine levels of LUT and CARRY4.
-One net, `pc_sel[1]` at fanout 30, costs 1.270 ns on its own.
+The critical path is CVA5's fetch-to-predictor recurrence — the I$ tag bank's
+read, through the tag compare, the early branch flush and the PC select, into
+the branch predictor table's read address. Every cell in it is core logic; no
+AXI block appears in it. On the routed design:
 
-So it is a placement-quality problem on an intra-core path. The core's own
-block RAMs are already optimally clustered — the path's launch and capture
-sit on adjacent sites — so it is not block RAM displacement. What changed is
-tenancy: the blocks that replaced the Xilinx interconnect, BRAM controller and
-register slice have a different shape in the same shared fabric.
-
-`pynq_z2_floorplan.tcl` constrains those blocks to a vertical strip of clock
-regions, sized from the device and from their real cell counts with 2× slice
-headroom, and **leaves `cva5_top_0` completely unconstrained** so the core
-keeps the freedom it had before them. Block RAM columns run vertically, so a
-vertical strip also keeps the RAM's 32 blocks within a few columns.
-
-It runs as `STEPS.PLACE_DESIGN.TCL.PRE` on `impl_1` because it queries the
-device rather than hardcoding site names. Synthesis is untouched, so it
-applies to an existing project without resynthesising:
-
-```tcl
-set_property STEPS.PLACE_DESIGN.TCL.PRE \
-    [file normalize ./examples/fpga/pynq_z2_floorplan.tcl] [get_runs impl_1]
-reset_run impl_1
-launch_runs impl_1 -to_step write_bitstream
+```
+Data Path Delay: 9.365ns  (logic 4.220ns (45%)  route 5.145ns (55%))
+Logic Levels:    9  (CARRY4=2 LUT2=1 LUT3=1 LUT6=5)
 ```
 
-If the RAM's read path becomes critical afterwards, that is the trade showing
-up: the strip wants to be adjacent to the core's region rather than at the far
-side of the device.
+Of the 10 ns period, 2.454 ns is the launch block RAM's CLK-to-out, 0.566 ns
+the capture block RAM's address setup and 0.092 ns uncertainty and skew,
+leaving 6.888 ns. The path takes 6.911 ns — over by 0.023 — and 5.145 ns of
+that is routing, 74% of the budget against 1.766 ns for nine levels of logic.
+One net, `pc_sel[1]` at fanout 30, costs 1.270 ns.
+
+Things that have been tried, with results, so they are not retried:
+
+| change | result |
+|--------|--------|
+| `cascade_height = 8` on the RAM array | **+0.084 ns.** Not from cascading — 7-series cascade needs 64K × 1 TDP (UG473) and this is 32-bit SDP. It shallows the fabric output mux, four groups of eight combined 4-to-1 instead of one 32-to-1. |
+| removing `cva5_axi_cut` | **−0.321 ns.** `CUT_SLV_AX` registers AW/AR only, so R is fall-through into the fetch recurrence. The cut is load-bearing. |
+| pblock confining the AXI blocks to a clock-region strip, core unconstrained | **−0.077 ns (made it worse).** Placement reached +0.029 and routing lost it. Not a placement-freedom problem. |
+
+Block RAM displacement is ruled out by measurement: the core's block RAMs
+cluster in one column on their own, with the path's launch and capture on
+adjacent sites (`RAMB18_X2Y34` and `RAMB18_X2Y36`), and the RAM's 32 blocks
+never interleave with them.
+
+128 KB with byte enables is irreducibly 32 RAMB36, so the RAM's footprint
+cannot shrink without shrinking `RAM_SIZE`.
+
+What has **not** been tried: building at 64 KB to settle by measurement
+whether the RAM's block RAM count matters at all, and shortening the
+recurrence itself, which is core RTL.
 
 From the crossbar onwards the address decode lives in the RTL, as parameters
 taken from `examples/sw/soc.h`, not in the Vivado address editor. An address
