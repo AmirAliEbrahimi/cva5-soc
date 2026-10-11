@@ -151,5 +151,11 @@ update_compile_order -fileset sources_1
 # Save the XDC next to the project and point this at it.
 add_files -fileset constrs_1 -norecurse ./examples/fpga/pynq_z2_cva5.xdc
 
+# JTAG timing. Kept separate and scoped to implementation: the BSCANE2 it
+# constrains lives inside cva5_top, which is a black box during top-level
+# synthesis, so there is nothing for it to match in that pass.
+add_files -fileset constrs_1 -norecurse ./examples/fpga/pynq_z2_jtag.xdc
+set_property USED_IN {implementation} [get_files pynq_z2_jtag.xdc]
+
 #---- Close the project ----------------------------------------------------------
 close_project

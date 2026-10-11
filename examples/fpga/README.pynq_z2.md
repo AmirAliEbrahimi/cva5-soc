@@ -12,6 +12,7 @@ block RAM, with an AXI UART Lite for console output. A single slide switch
 | `package_openhw_ips.tcl`      | packages the open-hardware AXI blocks into `./vivado/ip_repo_openhw`     |
 | `pynq_z2_sys.tcl`             | builds the SoC block design (clock, reset, CVA5, AXI UART Lite) + XDC    |
 | `pynq_z2_cva5.xdc`            | pin constraints — reset switch and PMOD UART                            |
+| `pynq_z2_jtag.xdc`            | TCK timing for the debug module (implementation only)                   |
 | `axi/`                        | flat-port wrappers round the pulp-platform AXI blocks                   |
 | `vendor/`                     | generated include-free copies of pulp sources (`tools/vendor-pulp-sv.py`)|
 
