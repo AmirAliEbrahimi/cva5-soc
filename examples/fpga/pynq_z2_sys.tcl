@@ -114,9 +114,11 @@ connect_bd_intf_net [get_bd_intf_pins axi_xbar_0/m_axi_ram]    [get_bd_intf_pins
 connect_bd_intf_net [get_bd_intf_pins axi_xbar_0/m_axi_periph] [get_bd_intf_pins axi_uartlite_0/S_AXI]
 
 # ---- Address map ----------------------------------------------------------
-# Every link here is point to point, so nothing in the block design decodes an
-# address; these segments only have to exist and be wide enough. The crossbar
-# presents each slave a window-relative address, so the leaf segments sit at 0.
+# Every link here is point to point, so nothing in the block design decodes
+# an address. The crossbar passes the full address through and each slave
+# takes the low bits of it, which is what the Xilinx interconnect did before;
+# the segments therefore sit at the real addresses from examples/sw/soc.h and
+# the address editor describes what the hardware actually does.
 assign_bd_address
 
 proc cva5_seg {args} {
@@ -129,40 +131,13 @@ proc cva5_seg {args} {
 
 set ram_seg [cva5_seg {axi_xbar_0/m_axi_ram/SEG_axi_bram_ctrl_0_Mem0}]
 if {$ram_seg eq ""} { error "the crossbar's RAM port has no address segment" }
-set_property offset 0x00000000 $ram_seg
+set_property offset 0x40000000 $ram_seg
 set_property range  128K       $ram_seg
 
 set uart_seg [cva5_seg {axi_xbar_0/m_axi_periph/SEG_axi_uartlite_0_Reg}]
 if {$uart_seg eq ""} { error "the crossbar's peripheral port has no address segment" }
-set_property offset 0x00000000 $uart_seg
-
-# ---- Match the crossbar's master ports to the slaves ----------------------
-# The master ports truncate the address to the width the attached slave was
-# built with. That width has to be read back rather than assumed, and it can
-# only be read after the address assignment above: axi_bram_ctrl derives its
-# address width from the range in the address editor, and has no
-# C_S_AXI_ADDR_WIDTH parameter of its own in IP Integrator.
-#
-# The negotiated width lives on the interface pin, not the cell.
-proc cva5_intf_addr_width {pin} {
-    set w [get_property -quiet CONFIG.ADDR_WIDTH [get_bd_intf_pins $pin]]
-    if {$w eq "" || $w == 0} {
-        puts "---- could not read the address width of $pin ----"
-        foreach prop [list_property [get_bd_intf_pins $pin]] {
-            if {[string match "CONFIG.*" $prop]} {
-                puts "  $prop = [get_property -quiet $prop [get_bd_intf_pins $pin]]"
-            }
-        }
-        error "cannot determine the address width of $pin -- report the list above"
-    }
-    return $w
-}
-
-set ram_aw    [cva5_intf_addr_width axi_bram_ctrl_0/S_AXI]
-set periph_aw [cva5_intf_addr_width axi_uartlite_0/S_AXI]
-puts "cva5_axi_xbar: RAM slave is $ram_aw address bits, peripheral slave is $periph_aw"
-set_property -dict [list CONFIG.M_RAM_ADDR_WIDTH $ram_aw \
-                         CONFIG.M_PERIPH_ADDR_WIDTH $periph_aw] [get_bd_cells axi_xbar_0]
+set_property offset 0x60000000 $uart_seg
+set_property range  64K        $uart_seg
 
 # ---- Finalise -------------------------------------------------------------
 regenerate_bd_layout

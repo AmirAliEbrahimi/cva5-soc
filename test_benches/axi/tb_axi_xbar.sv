@@ -19,12 +19,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-module tb_axi_xbar;
+module tb_axi_xbar #(
+    // Master-port address widths, overridable with Verilator's -G so the run
+    // script can cover both the deployed configuration (32, the full address
+    // passed through for the slave to truncate) and a narrowed port.
+    parameter int unsigned RAM_AW    = 32'd32,
+    parameter int unsigned PERIPH_AW = 32'd32
+);
 
     localparam int unsigned ID_WIDTH     = 32'd6;
     localparam int unsigned MST_ID_WIDTH = ID_WIDTH + 2;
-    localparam int unsigned RAM_AW       = 32'd17;   // 128 KB
-    localparam int unsigned PERIPH_AW    = 32'd4;    // 16 bytes of registers
 
     localparam logic [31:0] RAM_BASE    = 32'h4000_0000;
     localparam logic [31:0] PERIPH_BASE = 32'h6000_0000;
@@ -256,7 +260,7 @@ module tb_axi_xbar;
             end
             if (ram_wvalid && ram_wready) begin
                 for (int b = 0; b < 4; b++)
-                    if (ram_wstrb[b]) ram[rw_addr[RAM_AW-1:2]][8*b +: 8] <= ram_wdata[8*b +: 8];
+                    if (ram_wstrb[b]) ram[rw_addr[16:2]][8*b +: 8] <= ram_wdata[8*b +: 8];
                 rw_addr <= rw_addr + 4;
                 if (ram_wlast) begin
                     rw_active  <= 0;
@@ -287,7 +291,7 @@ module tb_axi_xbar;
                 rr_left    <= ram_arlen;
                 ram_rvalid <= 1;
                 ram_rid    <= ram_arid;
-                ram_rdata  <= ram[ram_araddr[RAM_AW-1:2]];
+                ram_rdata  <= ram[ram_araddr[16:2]];
                 ram_rresp  <= RESP_OKAY;
                 ram_rlast  <= (ram_arlen == 0);
             end else if (ram_rvalid && ram_rready) begin
@@ -297,7 +301,7 @@ module tb_axi_xbar;
                 end else begin
                     rr_addr   <= rr_addr + 4;
                     rr_left   <= rr_left - 1;
-                    ram_rdata <= ram[(rr_addr + 4) >> 2];
+                    ram_rdata <= ram[((rr_addr + 4) >> 2) & 15'h7FFF];
                     ram_rlast <= (rr_left == 1);
                 end
             end
@@ -548,7 +552,8 @@ module tb_axi_xbar;
         lite_write(PORT_DBG, RAM_BASE + 32'h100, 32'hA5A5_1234, resp);
         expect_eq("dbg write to RAM resp", resp, RESP_OKAY);
         expect_eq("dbg write landed in RAM", ram[32'h100 >> 2], 32'hA5A5_1234);
-        expect_eq("RAM port address truncated", seen_ram_awaddr, 17'h00100);
+        expect_eq("RAM port address", seen_ram_awaddr,
+                  (RAM_BASE + 32'h100) & ((32'd1 << RAM_AW) - 1));
 
         lite_read(PORT_DBG, RAM_BASE + 32'h100, rdata, resp);
         expect_eq("dbg read from RAM resp", resp, RESP_OKAY);
@@ -557,7 +562,8 @@ module tb_axi_xbar;
         lite_write(PORT_DBG, PERIPH_BASE + 32'h4, 32'hCAFE_0001, resp);
         expect_eq("dbg write to peripheral resp", resp, RESP_OKAY);
         expect_eq("dbg write landed in peripheral", periph[1], 32'hCAFE_0001);
-        expect_eq("peripheral port address truncated", seen_per_awaddr, 4'h4);
+        expect_eq("peripheral port address", seen_per_awaddr,
+                  (PERIPH_BASE + 32'h4) & ((32'd1 << PERIPH_AW) - 1));
 
         lite_read(PORT_DBG, PERIPH_BASE + 32'h4, rdata, resp);
         expect_eq("dbg read from peripheral resp", resp, RESP_OKAY);
@@ -581,7 +587,8 @@ module tb_axi_xbar;
         expect_eq("cached burst write resp", resp, RESP_OKAY);
         mem_read_check(RAM_BASE + 32'h200, 8'd3, 6'h15, 32'h2222_0000, resp);
         expect_eq("cached burst read resp", resp, RESP_OKAY);
-        expect_eq("RAM port address truncated (read)", seen_ram_araddr, 17'h00200);
+        expect_eq("RAM port address (read)", seen_ram_araddr,
+                  (RAM_BASE + 32'h200) & ((32'd1 << RAM_AW) - 1));
 
         mem_write(RAM_BASE + 32'h1000, 8'd15, 6'h3F, 32'h3333_0000, resp);
         expect_eq("cached long write resp", resp, RESP_OKAY);
@@ -644,7 +651,8 @@ module tb_axi_xbar;
         repeat (10) step();
 
         if (errors == 0)
-            $display("PASS tb_axi_xbar: %0d checks", checks);
+            $display("PASS tb_axi_xbar: %0d checks (RAM_AW=%0d PERIPH_AW=%0d)",
+                     checks, RAM_AW, PERIPH_AW);
         else
             $display("FAIL tb_axi_xbar: %0d of %0d checks failed", errors, checks);
         $finish;

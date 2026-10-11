@@ -24,10 +24,12 @@
  * window, so wiring each to one slave costs nothing and turns a stray access
  * into a bus error instead of a confusing peripheral write.
  *
- * The master ports truncate the address to the width the attached slave was
- * built with (M_*_ADDR_WIDTH), exactly as the Xilinx interconnect did. Plain
- * truncation is correct because each window's base is aligned to its size, so
- * the bits being dropped are constant across the window.
+ * The master ports carry the full 32-bit address by default, and each slave
+ * takes the low bits of it at the block-design connection -- which is what
+ * the Xilinx interconnect did into the UART's 4-bit port. Narrowing a master
+ * port here is possible (M_*_ADDR_WIDTH) but rarely wanted: the width also
+ * caps the window that port's address space can describe, so a 17-bit port
+ * cannot hold a 128 KB segment in Vivado's address editor.
  *
  * Reset is the same arrangement as cva5_axi_cut: pulp's cells reset
  * asynchronously off a net that is synchronised and released synchronously.
@@ -43,9 +45,10 @@ module cva5_axi_xbar #(
     parameter logic [31:0] PERIPH_BASE = 32'h6000_0000,
     parameter logic [31:0] PERIPH_SIZE = 32'h0001_0000,  // 64 KB
 
-    // Address width of each attached slave. Set these from the block design to
-    // whatever the slave IP was configured with, or leave at 32 for a slave
-    // that decodes the full address itself.
+    // Width of each master port's address bus. Leave at 32 unless a slave
+    // genuinely needs a narrow port: Vivado truncates a wide master into a
+    // narrow slave on its own, and narrowing here also caps the address range
+    // the block design can assign behind that port.
     parameter int unsigned M_RAM_ADDR_WIDTH    = 32,
     parameter int unsigned M_PERIPH_ADDR_WIDTH = 32,
 

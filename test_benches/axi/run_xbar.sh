@@ -37,14 +37,24 @@ THIRD_PARTY_NOISE="-Wno-UNOPTFLAT -Wno-UNSIGNED -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC
 echo "== lint (our wrapper is held to -Wall) =="
 verilator --lint-only -Wall $THIRD_PARTY_NOISE --top-module cva5_axi_xbar $DESIGN
 
-echo "== build =="
+# Two configurations: the one the block design deploys (full 32-bit master
+# ports, each slave taking the low bits at the interface net) and a narrowed
+# pair, so the M_*_ADDR_WIDTH path does not rot untested.
 rm -rf "$BUILD"
-mkdir -p "$BUILD"
-verilator --binary -j 0 --timing \
-    $THIRD_PARTY_NOISE -Wno-BLKSEQ -Wno-INITIALDLY \
-    --top-module tb_axi_xbar \
-    -Mdir "$BUILD" -o tb_axi_xbar \
-    $DESIGN test_benches/axi/tb_axi_xbar.sv
-
-echo "== run =="
-"$BUILD/tb_axi_xbar"
+status=0
+for cfg in "32 32" "17 4"; do
+    set -- $cfg
+    ram_aw=$1; periph_aw=$2
+    dir="$BUILD/aw${ram_aw}_${periph_aw}"
+    echo "== build (RAM_AW=$ram_aw PERIPH_AW=$periph_aw) =="
+    mkdir -p "$dir"
+    verilator --binary -j 0 --timing \
+        $THIRD_PARTY_NOISE -Wno-BLKSEQ -Wno-INITIALDLY \
+        --top-module tb_axi_xbar \
+        -GRAM_AW=$ram_aw -GPERIPH_AW=$periph_aw \
+        -Mdir "$dir" -o tb_axi_xbar \
+        $DESIGN test_benches/axi/tb_axi_xbar.sv
+    echo "== run =="
+    "$dir/tb_axi_xbar" || status=1
+done
+exit $status
