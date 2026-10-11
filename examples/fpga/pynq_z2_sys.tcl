@@ -62,19 +62,18 @@ set sys_rstn [get_bd_pins proc_sys_reset_0/peripheral_aresetn]
 connect_bd_net $sys_clk  [get_bd_pins axi_uartlite_0/s_axi_aclk]
 connect_bd_net $sys_rstn [get_bd_pins axi_uartlite_0/s_axi_aresetn]
 
-# ---- Main RAM: AXI BRAM, 128 KB at 0x4000_0000 -----------------------------
+# ---- Main RAM: 128 KB at 0x4000_0000 ---------------------------------------
 # Programs run from here: the CPU reaches it through its caches (m_axi_mem),
 # the debugger loads it over SBA (m_axi_dbg).
-create_bd_cell -type ip -vlnv xilinx.com:ip:axi_bram_ctrl:4.1 axi_bram_ctrl_0
-# In IP Integrator this IP has no address-width parameter: the memory depth
-# follows the range assigned in the address editor (128 KB below, so 17
-# address bits). The crossbar's master port is matched to it after that.
-set_property -dict [list CONFIG.SINGLE_PORT_BRAM {1} CONFIG.DATA_WIDTH {32}] \
-    [get_bd_cells axi_bram_ctrl_0]
-apply_bd_automation -rule xilinx.com:bd_rule:bram_cntlr -config {BRAM "Auto"} \
-  [get_bd_intf_pins axi_bram_ctrl_0/BRAM_PORTA]
-connect_bd_net $sys_clk  [get_bd_pins axi_bram_ctrl_0/s_axi_aclk]
-connect_bd_net $sys_rstn [get_bd_pins axi_bram_ctrl_0/s_axi_aresetn]
+#
+# cva5_axi_ram infers its own block RAM, so it replaces the Xilinx
+# axi_bram_ctrl and blk_mem_gen pair with one cell and no BRAM automation.
+# Package it first with package_openhw_ips.tcl.
+create_bd_cell -type ip -vlnv xilinx.com:user:cva5_axi_ram:1.0 axi_ram_0
+set_property -dict [list CONFIG.SIZE_BYTES {131072} CONFIG.ID_WIDTH {8}] \
+    [get_bd_cells axi_ram_0]
+connect_bd_net $sys_clk  [get_bd_pins axi_ram_0/clk]
+connect_bd_net $sys_rstn [get_bd_pins axi_ram_0/rstn]
 
 # ---- Register slice on the cached path ------------------------------------
 # CVA5's AXI adapter computes arvalid combinationally out of its arbiter FIFO
@@ -110,7 +109,7 @@ connect_bd_intf_net [get_bd_intf_pins cva5_top_0/m_axi]     [get_bd_intf_pins ax
 connect_bd_intf_net [get_bd_intf_pins slice_mem/m_axi]      [get_bd_intf_pins axi_xbar_0/s_axi_mem]
 connect_bd_intf_net [get_bd_intf_pins cva5_top_0/m_axi_dbg] [get_bd_intf_pins axi_xbar_0/s_axi_dbg]
 
-connect_bd_intf_net [get_bd_intf_pins axi_xbar_0/m_axi_ram]    [get_bd_intf_pins axi_bram_ctrl_0/S_AXI]
+connect_bd_intf_net [get_bd_intf_pins axi_xbar_0/m_axi_ram]    [get_bd_intf_pins axi_ram_0/s_axi]
 connect_bd_intf_net [get_bd_intf_pins axi_xbar_0/m_axi_periph] [get_bd_intf_pins axi_uartlite_0/S_AXI]
 
 # ---- Address map ----------------------------------------------------------
@@ -129,7 +128,8 @@ proc cva5_seg {args} {
     return ""
 }
 
-set ram_seg [cva5_seg {axi_xbar_0/m_axi_ram/SEG_axi_bram_ctrl_0_Mem0}]
+set ram_seg [cva5_seg {axi_xbar_0/m_axi_ram/SEG_axi_ram_0_reg0} \
+                      {axi_xbar_0/m_axi_ram/SEG_axi_ram_0_Mem0}]
 if {$ram_seg eq ""} { error "the crossbar's RAM port has no address segment" }
 set_property offset 0x40000000 $ram_seg
 set_property range  128K       $ram_seg

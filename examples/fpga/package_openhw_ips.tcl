@@ -64,9 +64,20 @@ dict set openhw_ips cva5_axi_xbar {
     examples/fpga/axi/cva5_axi_xbar.sv
 }
 
+# Main RAM, replacing axi_bram_ctrl + blk_mem_gen. ZipCPU's demofull is a
+# formally verified AXI4 slave that leaves the storage to the integrator;
+# cva5_axi_ram supplies the block-RAM array it documents.
+dict set openhw_ips cva5_axi_ram {
+    third_party/wb2axip/rtl/skidbuffer.v
+    third_party/wb2axip/rtl/axi_addr.v
+    third_party/wb2axip/rtl/demofull.v
+    examples/fpga/axi/cva5_axi_ram.sv
+}
+
 # AXI interfaces Vivado infers from the port names, to be bound to the clock.
 dict set openhw_busifs cva5_axi_cut {s_axi m_axi}
 dict set openhw_busifs cva5_axi_xbar {s_axi_cpu s_axi_mem s_axi_dbg m_axi_ram m_axi_periph}
+dict set openhw_busifs cva5_axi_ram {s_axi}
 
 foreach ip [dict keys $openhw_ips] {
     set files [dict get $openhw_ips $ip]

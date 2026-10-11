@@ -50,8 +50,8 @@ and a GDB session. Only the MMCM (`clk_wiz`) is meant to stay Xilinx.
 |------------------------|------------------------------------|-------|
 | `axi_register_slice`   | `cva5_axi_cut` (pulp `axi_cut`)    | done  |
 | `axi_interconnect`     | `cva5_axi_xbar` (pulp `axi_xbar`)  | done  |
-| `axi_bram_ctrl`+`blk_mem_gen` | `axi_to_mem` + inferred BRAM | next  |
-| `axi_uartlite`         | `axi_lite_to_apb` + `apb_uart`     | todo  |
+| `axi_bram_ctrl`+`blk_mem_gen` | `cva5_axi_ram` (ZipCPU `demofull` + inferred BRAM) | done |
+| `axi_uartlite`         | `axi_lite_to_apb` + `apb_uart`     | next  |
 | —                      | `clint`, simple interrupt controller | todo |
 | —                      | `apb_spi_master` (4 chip selects)  | todo  |
 | `proc_sys_reset`       | reset synchroniser                 | todo  |

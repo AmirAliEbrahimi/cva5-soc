@@ -22,7 +22,14 @@ python3 -I tools/vendor-pulp-sv.py --check
 # Compile order matters: packages first, then the design.
 # One source of truth with the Vivado packaging script, so what is
 # simulated here is exactly what gets synthesised.
-DESIGN=$(python3 -I tools/ip-filelist.py cva5_axi_xbar)
+# The RAM is instantiated for real in the testbench, so the crossbar and
+# the memory are covered together. Both IPs list skidbuffer.v and
+# axi_addr.v, which is correct -- each is packaged separately in Vivado --
+# but one Verilator run must see each file once, so deduplicate here while
+# keeping compile order.
+DESIGN=$( { python3 -I tools/ip-filelist.py cva5_axi_xbar
+            python3 -I tools/ip-filelist.py cva5_axi_ram
+          } | tr " " "\n" | awk 'NF && !seen[$0]++' | tr "\n" " ")
 
 # UNOPTFLAT is inherent to struct-bundled AXI: pulp packs each channel's
 # forward and backward signals into one struct, so Verilator sees a cycle at

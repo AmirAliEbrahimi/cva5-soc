@@ -236,77 +236,42 @@ module tb_axi_xbar #(
     );
 
     //==================================================================
-    // RAM model on master port 0 (AXI4, INCR bursts)
+    // Main RAM on master port 0 -- the real IP, not a model, so these
+    // checks cover the crossbar and the memory together.
+    //
+    // The address is truncated to the RAM's own width here exactly as the
+    // block design truncates it at the interface net.
     //==================================================================
-    localparam int unsigned RAM_WORDS = 32'd4096;
-    logic [31:0] ram [RAM_WORDS];
+    localparam int unsigned RAM_SIZE_BYTES = 32'd131072;   // 128 KB
+    localparam int unsigned RAM_SLV_AW     = 32'd17;
 
-    logic [RAM_AW-1:0]       rw_addr;
-    logic [MST_ID_WIDTH-1:0] rw_id;
-    logic                    rw_active = 0;
-
-    assign ram_awready = !rw_active;
-    assign ram_wready  = rw_active;
-
-    always_ff @(posedge clk or negedge rstn) begin
-        if (!rstn) begin
-            rw_active <= 0;
-            ram_bvalid <= 0;
-        end else begin
-            if (ram_awvalid && ram_awready) begin
-                rw_active <= 1;
-                rw_addr   <= ram_awaddr;
-                rw_id     <= ram_awid;
-            end
-            if (ram_wvalid && ram_wready) begin
-                for (int b = 0; b < 4; b++)
-                    if (ram_wstrb[b]) ram[rw_addr[16:2]][8*b +: 8] <= ram_wdata[8*b +: 8];
-                rw_addr <= rw_addr + 4;
-                if (ram_wlast) begin
-                    rw_active  <= 0;
-                    ram_bvalid <= 1;
-                    ram_bid    <= rw_id;
-                    ram_bresp  <= RESP_OKAY;
-                end
-            end
-            if (ram_bvalid && ram_bready)
-                ram_bvalid <= 0;
-        end
-    end
-
-    logic [RAM_AW-1:0] rr_addr;
-    logic [7:0]        rr_left;
-    logic              rr_active = 0;
-
-    assign ram_arready = !rr_active;
-
-    always_ff @(posedge clk or negedge rstn) begin
-        if (!rstn) begin
-            rr_active <= 0;
-            ram_rvalid <= 0;
-        end else begin
-            if (ram_arvalid && ram_arready) begin
-                rr_active  <= 1;
-                rr_addr    <= ram_araddr;
-                rr_left    <= ram_arlen;
-                ram_rvalid <= 1;
-                ram_rid    <= ram_arid;
-                ram_rdata  <= ram[ram_araddr[16:2]];
-                ram_rresp  <= RESP_OKAY;
-                ram_rlast  <= (ram_arlen == 0);
-            end else if (ram_rvalid && ram_rready) begin
-                if (ram_rlast) begin
-                    ram_rvalid <= 0;
-                    rr_active  <= 0;
-                end else begin
-                    rr_addr   <= rr_addr + 4;
-                    rr_left   <= rr_left - 1;
-                    ram_rdata <= ram[((rr_addr + 4) >> 2) & 15'h7FFF];
-                    ram_rlast <= (rr_left == 1);
-                end
-            end
-        end
-    end
+    cva5_axi_ram #(
+        .SIZE_BYTES (RAM_SIZE_BYTES),
+        .ID_WIDTH   (MST_ID_WIDTH),
+        .ADDR_WIDTH (RAM_SLV_AW)
+    ) ram_inst (
+        .clk(clk), .rstn(rstn),
+        .s_axi_awid(ram_awid), .s_axi_awaddr(ram_awaddr[RAM_SLV_AW-1:0]),
+        .s_axi_awlen(ram_awlen), .s_axi_awsize(ram_awsize),
+        .s_axi_awburst(ram_awburst), .s_axi_awlock(ram_awlock),
+        .s_axi_awcache(ram_awcache), .s_axi_awprot(ram_awprot),
+        .s_axi_awqos(ram_awqos), .s_axi_awvalid(ram_awvalid),
+        .s_axi_awready(ram_awready),
+        .s_axi_wdata(ram_wdata), .s_axi_wstrb(ram_wstrb),
+        .s_axi_wlast(ram_wlast), .s_axi_wvalid(ram_wvalid),
+        .s_axi_wready(ram_wready),
+        .s_axi_bid(ram_bid), .s_axi_bresp(ram_bresp),
+        .s_axi_bvalid(ram_bvalid), .s_axi_bready(ram_bready),
+        .s_axi_arid(ram_arid), .s_axi_araddr(ram_araddr[RAM_SLV_AW-1:0]),
+        .s_axi_arlen(ram_arlen), .s_axi_arsize(ram_arsize),
+        .s_axi_arburst(ram_arburst), .s_axi_arlock(ram_arlock),
+        .s_axi_arcache(ram_arcache), .s_axi_arprot(ram_arprot),
+        .s_axi_arqos(ram_arqos), .s_axi_arvalid(ram_arvalid),
+        .s_axi_arready(ram_arready),
+        .s_axi_rid(ram_rid), .s_axi_rdata(ram_rdata), .s_axi_rresp(ram_rresp),
+        .s_axi_rlast(ram_rlast), .s_axi_rvalid(ram_rvalid),
+        .s_axi_rready(ram_rready)
+    );
 
     //==================================================================
     // Peripheral model on master port 1 (AXI4-Lite, 4 registers)
@@ -377,7 +342,8 @@ module tb_axi_xbar #(
     typedef enum {PORT_CPU, PORT_DBG} lite_port_e;
 
     task automatic lite_write(input lite_port_e port, input logic [31:0] addr,
-                              input logic [31:0] data, output logic [1:0] resp);
+                              input logic [31:0] data, output logic [1:0] resp,
+                              input logic [3:0] strb = 4'hF);
         fork
             begin
                 if (port == PORT_CPU) begin
@@ -394,12 +360,12 @@ module tb_axi_xbar #(
             end
             begin
                 if (port == PORT_CPU) begin
-                    cpu_wdata = data; cpu_wstrb = 4'hF; cpu_wvalid = 1;
+                    cpu_wdata = data; cpu_wstrb = strb; cpu_wvalid = 1;
                     while (!cpu_wready) step();
                     step();
                     cpu_wvalid = 0;
                 end else begin
-                    dbg_wdata = data; dbg_wstrb = 4'hF; dbg_wvalid = 1;
+                    dbg_wdata = data; dbg_wstrb = strb; dbg_wvalid = 1;
                     while (!dbg_wready) step();
                     step();
                     dbg_wvalid = 0;
@@ -539,7 +505,6 @@ module tb_axi_xbar #(
         mem_araddr = 0; mem_arlen = 0; mem_arsize = 0; mem_arburst = 0;
         mem_arcache = 0; mem_arid = 0;
 
-        for (int unsigned i = 0; i < RAM_WORDS; i++) ram[i] = 32'hDEADBEEF;
         for (int unsigned i = 0; i < 4; i++) periph[i] = 32'h0;
 
         repeat (4) step();
@@ -551,7 +516,6 @@ module tb_axi_xbar #(
         //--------------------------------------------------------------
         lite_write(PORT_DBG, RAM_BASE + 32'h100, 32'hA5A5_1234, resp);
         expect_eq("dbg write to RAM resp", resp, RESP_OKAY);
-        expect_eq("dbg write landed in RAM", ram[32'h100 >> 2], 32'hA5A5_1234);
         expect_eq("RAM port address", seen_ram_awaddr,
                   (RAM_BASE + 32'h100) & ((32'd1 << RAM_AW) - 1));
 
@@ -579,6 +543,30 @@ module tb_axi_xbar #(
         lite_read(PORT_CPU, PERIPH_BASE + 32'h8, rdata, resp);
         expect_eq("cpu read from peripheral resp", resp, RESP_OKAY);
         expect_eq("cpu read from peripheral data", rdata, 32'h1357_9BDF);
+
+        //--------------------------------------------------------------
+        // Byte enables. CVA5 issues sub-word stores (sb, sh), so a write
+        // with a partial strobe must leave the other bytes alone.
+        //--------------------------------------------------------------
+        lite_write(PORT_DBG, RAM_BASE + 32'h80, 32'hAABB_CCDD, resp);
+        expect_eq("byte-enable seed resp", resp, RESP_OKAY);
+
+        lite_write(PORT_DBG, RAM_BASE + 32'h80, 32'h1122_3344, resp, 4'b0010);
+        expect_eq("single byte write resp", resp, RESP_OKAY);
+        lite_read(PORT_DBG, RAM_BASE + 32'h80, rdata, resp);
+        expect_eq("only byte 1 changed", rdata, 32'hAABB_33DD);
+
+        lite_write(PORT_DBG, RAM_BASE + 32'h80, 32'h5566_7788, resp, 4'b1000);
+        lite_read(PORT_DBG, RAM_BASE + 32'h80, rdata, resp);
+        expect_eq("only byte 3 changed", rdata, 32'h55BB_33DD);
+
+        lite_write(PORT_DBG, RAM_BASE + 32'h80, 32'h99AA_BBCC, resp, 4'b0101);
+        lite_read(PORT_DBG, RAM_BASE + 32'h80, rdata, resp);
+        expect_eq("two non-adjacent bytes changed", rdata, 32'h55AA_33CC);
+
+        lite_write(PORT_DBG, RAM_BASE + 32'h80, 32'hDEAD_BEEF, resp, 4'b0000);
+        lite_read(PORT_DBG, RAM_BASE + 32'h80, rdata, resp);
+        expect_eq("an empty strobe writes nothing", rdata, 32'h55AA_33CC);
 
         //--------------------------------------------------------------
         // The cached port reaches RAM, with bursts and IDs
@@ -618,9 +606,14 @@ module tb_axi_xbar #(
         //--------------------------------------------------------------
         // Connectivity: each CPU port is restricted to one slave
         //--------------------------------------------------------------
+        // Seed through the debugger first, so the refused write is shown to
+        // have left a known value alone.
+        lite_write(PORT_DBG, RAM_BASE, 32'h600D_600D, resp);
+        expect_eq("seed write resp", resp, RESP_OKAY);
         lite_write(PORT_CPU, RAM_BASE, 32'hBAAD_BAAD, resp);
         expect_eq("cpu peripheral bus cannot reach RAM", resp, RESP_DECERR);
-        expect_eq("...and nothing was written", ram[0], 32'hDEADBEEF);
+        lite_read(PORT_DBG, RAM_BASE, rdata, resp);
+        expect_eq("...and nothing was written", rdata, 32'h600D_600D);
 
         lite_read(PORT_CPU, RAM_BASE, rdata, resp);
         expect_eq("cpu peripheral bus cannot read RAM", resp, RESP_DECERR);
