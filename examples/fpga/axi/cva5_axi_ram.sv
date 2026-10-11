@@ -159,7 +159,21 @@ module cva5_axi_ram #(
     // byte-enabled write port and a registered read port, no reset on the
     // data, which is what Vivado needs to infer block RAM rather than
     // flip-flops.
+    //
+    // cascade_height matters more than it looks. Byte enables force 36-bit
+    // primitives, so 128 KB is 32 RAMB36 of 1024 words each. Left alone,
+    // Vivado builds a shallow cascade and muxes 32 block RAM outputs
+    // together in fabric, and because every one of them has to reach that
+    // mux the placer spreads them across the BRAM columns -- including the
+    // columns CVA5 wants for its instruction-cache tags and branch
+    // predictor. Xilinx's blk_mem_gen did not have this problem because a
+    // generated macro carries its own structure.
+    //
+    // Cascading eight deep uses the block RAMs' dedicated cascade path
+    // instead: four columns of eight, a 4-to-1 mux rather than 32-to-1, and
+    // a compact placement that leaves the core's BRAM columns alone.
     //------------------------------------------------------------------
+    (* ram_style = "block", cascade_height = 8 *)
     logic [31:0] mem [WORDS];
 
     always_ff @(posedge clk) begin
