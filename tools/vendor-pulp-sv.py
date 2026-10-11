@@ -49,11 +49,7 @@ SOURCES = [
     "third_party/axi/src/axi_demux_simple.sv",
     "third_party/axi/src/axi_mux.sv",
     "third_party/axi/src/axi_lite_to_axi.sv",
-    "third_party/axi/src/axi_to_axi_lite.sv",
-    "third_party/axi/src/axi_burst_splitter.sv",
-    "third_party/axi/src/axi_burst_splitter_gran.sv",
     "third_party/axi/src/axi_multicut.sv",
-    "third_party/axi/src/axi_atop_filter.sv",
 ]
 
 INCLUDE_RE = re.compile(r'^\s*`include\s+"([^"]+)"')

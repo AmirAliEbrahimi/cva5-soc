@@ -45,25 +45,22 @@ dict set openhw_ips cva5_axi_xbar {
     third_party/common_cells/src/rr_arb_tree.sv
     third_party/common_cells/src/onehot_to_bin.sv
     third_party/common_cells/src/addr_decode.sv
-    third_party/common_cells/src/id_queue.sv
     third_party/common_cells/src/fifo_v3.sv
-    third_party/common_cells/src/deprecated/fifo_v2.sv
     third_party/common_cells/src/spill_register_flushable.sv
     third_party/common_cells/src/spill_register.sv
-    third_party/common_cells/src/stream_register.sv
     third_party/axi/src/axi_err_slv.sv
     third_party/axi/src/axi_id_prepend.sv
-    examples/fpga/vendor/axi_atop_filter.sv
-    examples/fpga/vendor/axi_burst_splitter_gran.sv
-    examples/fpga/vendor/axi_burst_splitter.sv
     examples/fpga/vendor/axi_demux_simple.sv
     examples/fpga/vendor/axi_demux.sv
     examples/fpga/vendor/axi_mux.sv
     examples/fpga/vendor/axi_multicut.sv
     examples/fpga/vendor/axi_lite_to_axi.sv
-    examples/fpga/vendor/axi_to_axi_lite.sv
     examples/fpga/vendor/axi_xbar_unmuxed.sv
     examples/fpga/vendor/axi_xbar.sv
+    third_party/wb2axip/rtl/sfifo.v
+    third_party/wb2axip/rtl/skidbuffer.v
+    third_party/wb2axip/rtl/axi_addr.v
+    third_party/wb2axip/rtl/axi2axilite.v
     examples/fpga/axi/cva5_axi_xbar.sv
 }
 

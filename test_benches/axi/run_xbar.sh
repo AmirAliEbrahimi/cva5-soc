@@ -28,11 +28,18 @@ DESIGN=$(python3 -I tools/ip-filelist.py cva5_axi_xbar)
 # forward and backward signals into one struct, so Verilator sees a cycle at
 # struct granularity where the individual fields have none. It is a simulation
 # scheduling hint, not a combinational loop, and does not affect synthesis.
+# SYNCASYNCNET is the two upstream styles meeting: pulp's cells reset
+# asynchronously, ZipCPU's synchronously, and here they share one reset net.
+# That is safe because the net is proc_sys_reset's peripheral_aresetn, already
+# synchronised to this clock and released synchronously, so both kinds of flop
+# leave reset on the same edge.
+#
 # The remaining suppressions are upstream style in third_party.
 THIRD_PARTY_NOISE="-Wno-UNOPTFLAT -Wno-UNSIGNED -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC
                    -Wno-DECLFILENAME -Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM
                    -Wno-VARHIDDEN -Wno-ASCRANGE -Wno-CASEINCOMPLETE
-                   -Wno-PINCONNECTEMPTY -Wno-GENUNNAMED -Wno-CMPCONST"
+                   -Wno-PINCONNECTEMPTY -Wno-GENUNNAMED -Wno-CMPCONST
+                   -Wno-SYNCASYNCNET"
 
 echo "== lint (our wrapper is held to -Wall) =="
 verilator --lint-only -Wall $THIRD_PARTY_NOISE --top-module cva5_axi_xbar $DESIGN

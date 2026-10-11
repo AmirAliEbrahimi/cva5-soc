@@ -56,6 +56,13 @@ and a GDB session. Only the MMCM (`clk_wiz`) is meant to stay Xilinx.
 | `proc_sys_reset`       | reset synchroniser                 | todo  |
 | `clk_wiz`              | *stays* — the MMCM is a hard block | —     |
 
+The crossbar's peripheral port converts AXI4 to AXI4-Lite with ZipCPU's
+formally verified `axi2axilite` (WB2AXIP, Apache 2.0). pulp's
+`axi_to_axi_lite` was tried first and missed 100 MHz by 3.2 ns: its burst
+splitter, ID queue and atomic filter are built for a general AXI port, and
+none of them can be reached from a window that only ever carries single-beat
+register accesses.
+
 Each wrapper under `axi/` presents flat AXI ports so Vivado's IP packager
 infers the bus interfaces; the pulp modules underneath take SystemVerilog
 structs, which a block design cannot carry. `tools/vendor-pulp-sv.py`

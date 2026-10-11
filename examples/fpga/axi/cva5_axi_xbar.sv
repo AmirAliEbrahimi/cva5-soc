@@ -31,8 +31,10 @@
  * caps the window that port's address space can describe, so a 17-bit port
  * cannot hold a 128 KB segment in Vivado's address editor.
  *
- * Reset is the same arrangement as cva5_axi_cut: pulp's cells reset
- * asynchronously off a net that is synchronised and released synchronously.
+ * Reset: pulp's cells reset asynchronously and ZipCPU's synchronously, and
+ * here they share one net. That is safe because the net is proc_sys_reset's
+ * peripheral_aresetn, already synchronised to this clock and released
+ * synchronously, so both kinds of flop leave reset on the same edge.
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -708,57 +710,115 @@ module cva5_axi_xbar #(
     //------------------------------------------------------------------
     // M1: peripheral window, AXI4 narrowed to AXI4-Lite
     //
-    // Only the two lite masters reach this port, so it never sees a burst in
-    // this design. axi_to_axi_lite handles one anyway, and it is the converter
-    // the APB bridge will sit behind later.
+    // ZipCPU's axi2axilite (WB2AXIP, Apache 2.0): a formally verified
+    // converter built for one clock per transaction. pulp's axi_to_axi_lite
+    // was tried here first and missed 100 MHz by 3.2 ns on the xc7z020 -- its
+    // burst splitter, ID queue and atomic filter put 16 levels of logic
+    // between a counter and the ID-reflect FIFO.
+    //
+    // Its ports are flat, so the crossbar's master-side struct is unpacked
+    // here.
     //------------------------------------------------------------------
-    lite_req_t  periph_lite_req;
-    lite_resp_t periph_lite_resp;
-
-    axi_to_axi_lite #(
-        .AxiAddrWidth    (32),
-        .AxiDataWidth    (32),
-        .AxiIdWidth      (MST_ID_WIDTH),
-        .AxiUserWidth    (1),
-        .AxiMaxWriteTxns (MAX_TRANS),
-        .AxiMaxReadTxns  (MAX_TRANS),
-        .FallThrough     (1'b1),
-        .full_req_t      (mst_req_t),
-        .full_resp_t     (mst_resp_t),
-        .lite_req_t      (lite_req_t),
-        .lite_resp_t     (lite_resp_t)
-    ) periph_to_lite (
-        .clk_i      (clk),
-        .rst_ni     (rstn),
-        .test_i     (1'b0),
-        .slv_req_i  (mst_req[1]),
-        .slv_resp_o (mst_resp[1]),
-        .mst_req_o  (periph_lite_req),
-        .mst_resp_i (periph_lite_resp)
-    );
-
-    assign m_axi_periph_awaddr  = periph_lite_req.aw.addr[M_PERIPH_ADDR_WIDTH-1:0];
-    assign m_axi_periph_awprot  = periph_lite_req.aw.prot;
-    assign m_axi_periph_awvalid = periph_lite_req.aw_valid;
-    assign m_axi_periph_wdata   = periph_lite_req.w.data;
-    assign m_axi_periph_wstrb   = periph_lite_req.w.strb;
-    assign m_axi_periph_wvalid  = periph_lite_req.w_valid;
-    assign m_axi_periph_bready  = periph_lite_req.b_ready;
-    assign m_axi_periph_araddr  = periph_lite_req.ar.addr[M_PERIPH_ADDR_WIDTH-1:0];
-    assign m_axi_periph_arprot  = periph_lite_req.ar.prot;
-    assign m_axi_periph_arvalid = periph_lite_req.ar_valid;
-    assign m_axi_periph_rready  = periph_lite_req.r_ready;
+    // Flat signals for the converter's slave-port outputs, packed into the
+    // crossbar's response struct below: a module output cannot drive a member
+    // of a struct that another process also writes.
+    logic                    p2l_awready, p2l_wready;
+    logic                    p2l_bvalid;
+    logic [MST_ID_WIDTH-1:0] p2l_bid;
+    logic [1:0]              p2l_bresp;
+    logic                    p2l_arready;
+    logic                    p2l_rvalid, p2l_rlast;
+    logic [MST_ID_WIDTH-1:0] p2l_rid;
+    logic [31:0]             p2l_rdata;
+    logic [1:0]              p2l_rresp;
 
     always_comb begin
-        periph_lite_resp = '0;
-        periph_lite_resp.aw_ready = m_axi_periph_awready;
-        periph_lite_resp.w_ready  = m_axi_periph_wready;
-        periph_lite_resp.b.resp   = m_axi_periph_bresp;
-        periph_lite_resp.b_valid  = m_axi_periph_bvalid;
-        periph_lite_resp.ar_ready = m_axi_periph_arready;
-        periph_lite_resp.r.data   = m_axi_periph_rdata;
-        periph_lite_resp.r.resp   = m_axi_periph_rresp;
-        periph_lite_resp.r_valid  = m_axi_periph_rvalid;
+        mst_resp[1]          = '0;
+        mst_resp[1].aw_ready = p2l_awready;
+        mst_resp[1].w_ready  = p2l_wready;
+        mst_resp[1].b_valid  = p2l_bvalid;
+        mst_resp[1].b.id     = p2l_bid;
+        mst_resp[1].b.resp   = p2l_bresp;
+        mst_resp[1].ar_ready = p2l_arready;
+        mst_resp[1].r_valid  = p2l_rvalid;
+        mst_resp[1].r.id     = p2l_rid;
+        mst_resp[1].r.data   = p2l_rdata;
+        mst_resp[1].r.resp   = p2l_rresp;
+        mst_resp[1].r.last   = p2l_rlast;
     end
+
+    axi2axilite #(
+        .C_AXI_ID_WIDTH   (MST_ID_WIDTH),
+        .C_AXI_DATA_WIDTH (32),
+        .C_AXI_ADDR_WIDTH (32),
+        .OPT_WRITES       (1'b1),
+        .OPT_READS        (1'b1),
+        .LGFIFO           (4)
+    ) periph_to_lite (
+        .S_AXI_ACLK    (clk),
+        .S_AXI_ARESETN (rstn),
+
+        .S_AXI_AWVALID (mst_req[1].aw_valid),
+        .S_AXI_AWREADY (p2l_awready),
+        .S_AXI_AWID    (mst_req[1].aw.id),
+        .S_AXI_AWADDR  (mst_req[1].aw.addr),
+        .S_AXI_AWLEN   (mst_req[1].aw.len),
+        .S_AXI_AWSIZE  (mst_req[1].aw.size),
+        .S_AXI_AWBURST (mst_req[1].aw.burst),
+        .S_AXI_AWLOCK  (mst_req[1].aw.lock),
+        .S_AXI_AWCACHE (mst_req[1].aw.cache),
+        .S_AXI_AWPROT  (mst_req[1].aw.prot),
+        .S_AXI_AWQOS   (mst_req[1].aw.qos),
+
+        .S_AXI_WVALID  (mst_req[1].w_valid),
+        .S_AXI_WREADY  (p2l_wready),
+        .S_AXI_WDATA   (mst_req[1].w.data),
+        .S_AXI_WSTRB   (mst_req[1].w.strb),
+        .S_AXI_WLAST   (mst_req[1].w.last),
+
+        .S_AXI_BVALID  (p2l_bvalid),
+        .S_AXI_BREADY  (mst_req[1].b_ready),
+        .S_AXI_BID     (p2l_bid),
+        .S_AXI_BRESP   (p2l_bresp),
+
+        .S_AXI_ARVALID (mst_req[1].ar_valid),
+        .S_AXI_ARREADY (p2l_arready),
+        .S_AXI_ARID    (mst_req[1].ar.id),
+        .S_AXI_ARADDR  (mst_req[1].ar.addr),
+        .S_AXI_ARLEN   (mst_req[1].ar.len),
+        .S_AXI_ARSIZE  (mst_req[1].ar.size),
+        .S_AXI_ARBURST (mst_req[1].ar.burst),
+        .S_AXI_ARLOCK  (mst_req[1].ar.lock),
+        .S_AXI_ARCACHE (mst_req[1].ar.cache),
+        .S_AXI_ARPROT  (mst_req[1].ar.prot),
+        .S_AXI_ARQOS   (mst_req[1].ar.qos),
+
+        .S_AXI_RVALID  (p2l_rvalid),
+        .S_AXI_RREADY  (mst_req[1].r_ready),
+        .S_AXI_RID     (p2l_rid),
+        .S_AXI_RDATA   (p2l_rdata),
+        .S_AXI_RRESP   (p2l_rresp),
+        .S_AXI_RLAST   (p2l_rlast),
+
+        .M_AXI_AWADDR  (m_axi_periph_awaddr),
+        .M_AXI_AWPROT  (m_axi_periph_awprot),
+        .M_AXI_AWVALID (m_axi_periph_awvalid),
+        .M_AXI_AWREADY (m_axi_periph_awready),
+        .M_AXI_WDATA   (m_axi_periph_wdata),
+        .M_AXI_WSTRB   (m_axi_periph_wstrb),
+        .M_AXI_WVALID  (m_axi_periph_wvalid),
+        .M_AXI_WREADY  (m_axi_periph_wready),
+        .M_AXI_BRESP   (m_axi_periph_bresp),
+        .M_AXI_BVALID  (m_axi_periph_bvalid),
+        .M_AXI_BREADY  (m_axi_periph_bready),
+        .M_AXI_ARADDR  (m_axi_periph_araddr),
+        .M_AXI_ARPROT  (m_axi_periph_arprot),
+        .M_AXI_ARVALID (m_axi_periph_arvalid),
+        .M_AXI_ARREADY (m_axi_periph_arready),
+        .M_AXI_RDATA   (m_axi_periph_rdata),
+        .M_AXI_RRESP   (m_axi_periph_rresp),
+        .M_AXI_RVALID  (m_axi_periph_rvalid),
+        .M_AXI_RREADY  (m_axi_periph_rready)
+    );
 
 endmodule
