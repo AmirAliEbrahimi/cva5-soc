@@ -13,6 +13,7 @@ block RAM, with an AXI UART Lite for console output. A single slide switch
 | `pynq_z2_sys.tcl`             | builds the SoC block design (clock, reset, CVA5, AXI UART Lite) + XDC    |
 | `pynq_z2_cva5.xdc`            | pin constraints — reset switch and PMOD UART                            |
 | `pynq_z2_jtag.xdc`            | TCK timing for the debug module (implementation only)                   |
+| `pynq_z2_floorplan.tcl`       | floorplan for the AXI blocks; pre-place hook on `impl_1`                 |
 | `axi/`                        | flat-port wrappers round the pulp-platform AXI blocks                   |
 | `vendor/`                     | generated include-free copies of pulp sources (`tools/vendor-pulp-sv.py`)|
 
@@ -74,6 +75,44 @@ Each block has a Verilator testbench under `test_benches/axi/`; run
 `run_cut.sh` and `run_xbar.sh` before spending a synthesis run. Both take
 their file list from `package_openhw_ips.tcl` via `tools/ip-filelist.py`, so
 what is simulated is exactly what is synthesised.
+
+## Floorplan
+
+The design's critical path is CVA5's fetch-to-predictor recurrence — the I$
+tag bank's read, through the tag compare, the early branch flush and the PC
+select, into the branch predictor table's read address. Every cell in it is
+core logic, and on the routed design it is **74% routing**: of the 6.888 ns
+left after the two block RAM primitives (2.454 ns CLK-to-out at the launch,
+0.566 ns address setup at the capture) and 0.092 ns of uncertainty and skew,
+5.145 ns is net delay and only 1.766 ns is the nine levels of LUT and CARRY4.
+One net, `pc_sel[1]` at fanout 30, costs 1.270 ns on its own.
+
+So it is a placement-quality problem on an intra-core path. The core's own
+block RAMs are already optimally clustered — the path's launch and capture
+sit on adjacent sites — so it is not block RAM displacement. What changed is
+tenancy: the blocks that replaced the Xilinx interconnect, BRAM controller and
+register slice have a different shape in the same shared fabric.
+
+`pynq_z2_floorplan.tcl` constrains those blocks to a vertical strip of clock
+regions, sized from the device and from their real cell counts with 2× slice
+headroom, and **leaves `cva5_top_0` completely unconstrained** so the core
+keeps the freedom it had before them. Block RAM columns run vertically, so a
+vertical strip also keeps the RAM's 32 blocks within a few columns.
+
+It runs as `STEPS.PLACE_DESIGN.TCL.PRE` on `impl_1` because it queries the
+device rather than hardcoding site names. Synthesis is untouched, so it
+applies to an existing project without resynthesising:
+
+```tcl
+set_property STEPS.PLACE_DESIGN.TCL.PRE \
+    [file normalize ./examples/fpga/pynq_z2_floorplan.tcl] [get_runs impl_1]
+reset_run impl_1
+launch_runs impl_1 -to_step write_bitstream
+```
+
+If the RAM's read path becomes critical afterwards, that is the trade showing
+up: the strip wants to be adjacent to the core's region rather than at the far
+side of the device.
 
 From the crossbar onwards the address decode lives in the RTL, as parameters
 taken from `examples/sw/soc.h`, not in the Vivado address editor. An address
