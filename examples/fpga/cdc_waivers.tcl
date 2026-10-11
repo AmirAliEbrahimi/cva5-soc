@@ -63,12 +63,16 @@ puts "cdc_waivers: [llength $cdc_dst] candidate destination pins in the debug su
 # warns about (Vivado_Tcl 4-920). Fall back to naming both ends if a waiver
 # type insists on -to.
 proc cva5_waive {type id src dst desc} {
-    foreach attempt [list [list -from $src] [list -from $src -to $dst]] {
+    set attempts [list \
+        [list "-from only"      [list -from $src]] \
+        [list "-from and -to"   [list -from $src -to $dst]]]
+    foreach a $attempts {
+        lassign $a label opts
         if {![catch {
-            create_waiver -type $type -id $id {*}$attempt \
+            create_waiver -type $type -id $id {*}$opts \
                 -user "cva5" -description $desc
         } err]} {
-            puts "cdc_waivers: $id waived ([llength $attempt] scope args)"
+            puts "cdc_waivers: $id waived, scoped by $label"
             return 1
         }
         set last $err
@@ -93,21 +97,45 @@ foreach id {CDC-1 CDC-4} {
     cva5_waive CDC $id $cdc_src $cdc_dst $desc
 }
 
-# The methodology check is a separate report with its own waiver type.
-# TIMING-1 is the one that shows up in the implementation log -- waiving
-# CDC-1 and CDC-4 above does not touch it.
-cva5_waive METHODOLOGY {TIMING-1} $cdc_src $cdc_dst $desc
-
 puts ""
 puts "cdc_waivers: report_cdc -- CDC-1 and CDC-4 should now be absent or"
 puts "             marked waived, CDC-3/CDC-15 unchanged."
 report_cdc -no_header
 
+#------------------------------------------------------------------------------
+# The methodology report is separate, with its own waiver type and its own
+# option set -- create_waiver rejects -from/-to for anything but CDC
+# ("Vivado_Tcl 4-903 ... should not be combined with -type or -id").
+#
+# No methodology waiver is created here yet, deliberately. The warning in the
+# implementation log reads "TIMING #1 Warning", which is a *count* in the
+# TIMING category, not the rule ID TIMING-1 -- UG906 lists TIMING-1 as
+# "Invalid Clock Waveform on Clock Modifying Block", which is a different
+# check altogether. Waiving a rule ID inferred from a count is how you end up
+# silently waiving nothing, or worse, something real.
+#
+# So: print the actual rule IDs. Writing the waiver is a one-liner once the ID
+# below is known, and it costs no implementation run to find out.
+#------------------------------------------------------------------------------
 puts ""
-puts "cdc_waivers: report_methodology -- TIMING-1 should be gone."
-puts "             Note this only cleans the report in this session. For the"
-puts "             warning to disappear from an implementation run, these"
-puts "             waivers have to be applied during the run; once the lines"
-puts "             above succeed, they go into an XDC scoped the same way as"
-puts "             pynq_z2_jtag.xdc."
-report_methodology -quiet
+puts "cdc_waivers: methodology violations, by rule ID --"
+report_methodology -quiet -name cva5_meth
+
+set meth [get_methodology_violations -quiet]
+if {[llength $meth] == 0} {
+    puts "cdc_waivers:   none reported on this netlist."
+} else {
+    foreach v $meth {
+        puts [format "cdc_waivers:   %-14s %-9s %s" \
+            [get_property -quiet RULE $v] \
+            [get_property -quiet SEVERITY $v] \
+            [get_property -quiet DESCRIPTION $v]]
+    }
+}
+
+puts ""
+puts "cdc_waivers: note that waiving here only cleans the report in this"
+puts "             session. For the warning to disappear from an"
+puts "             implementation run the waivers have to be created during"
+puts "             the run, which is a Tcl pre-hook or an XDC scoped the same"
+puts "             way as pynq_z2_jtag.xdc."
