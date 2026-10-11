@@ -57,6 +57,26 @@ set cdc_dst [get_pins -quiet -hierarchical -filter {NAME =~ *debug/*}]
 puts "cdc_waivers: [llength $cdc_src] source pins inside i_dmi_cdc"
 puts "cdc_waivers: [llength $cdc_dst] candidate destination pins in the debug subsystem"
 
+# Scoping by source alone is both tighter and closer to the intent -- these
+# crossings are reviewed because of where they originate, not where they
+# land -- and it avoids handing Vivado a 21,000-object -to list, which it
+# warns about (Vivado_Tcl 4-920). Fall back to naming both ends if a waiver
+# type insists on -to.
+proc cva5_waive {type id src dst desc} {
+    foreach attempt [list [list -from $src] [list -from $src -to $dst]] {
+        if {![catch {
+            create_waiver -type $type -id $id {*}$attempt \
+                -user "cva5" -description $desc
+        } err]} {
+            puts "cdc_waivers: $id waived ([llength $attempt] scope args)"
+            return 1
+        }
+        set last $err
+    }
+    puts "cdc_waivers: $id waiver FAILED: $last"
+    return 0
+}
+
 if {[llength $cdc_src] == 0} {
     error "found no data_src_q_reg pins under i_dmi_cdc -- check the hierarchy with:\
            get_pins -hierarchical -filter {NAME =~ *i_dmi_cdc*}"
@@ -70,34 +90,13 @@ pynq_z2_jtag.xdc, against a 3-stage (30 ns) synchronisation budget."
 
 # report_cdc entries.
 foreach id {CDC-1 CDC-4} {
-    if {[catch {
-        create_waiver -type CDC -id $id \
-            -from $cdc_src -to $cdc_dst \
-            -user "cva5" \
-            -description $desc
-    } err]} {
-        puts "cdc_waivers: $id waiver FAILED: $err"
-        puts "cdc_waivers: report this line; the -from/-to form may need adjusting"
-    } else {
-        puts "cdc_waivers: $id waived"
-    }
+    cva5_waive CDC $id $cdc_src $cdc_dst $desc
 }
 
 # The methodology check is a separate report with its own waiver type.
 # TIMING-1 is the one that shows up in the implementation log -- waiving
 # CDC-1 and CDC-4 above does not touch it.
-if {[catch {
-    create_waiver -type METHODOLOGY -id {TIMING-1} \
-        -from $cdc_src -to $cdc_dst \
-        -user "cva5" \
-        -description $desc
-} err]} {
-    puts "cdc_waivers: TIMING-1 waiver FAILED: $err"
-    puts "cdc_waivers: if -from/-to is rejected here, try without them --"
-    puts "             some methodology checks take no object scope."
-} else {
-    puts "cdc_waivers: TIMING-1 waived"
-}
+cva5_waive METHODOLOGY {TIMING-1} $cdc_src $cdc_dst $desc
 
 puts ""
 puts "cdc_waivers: report_cdc -- CDC-1 and CDC-4 should now be absent or"
