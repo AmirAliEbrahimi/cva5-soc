@@ -10,7 +10,35 @@ block RAM, with an AXI UART Lite for console output. A single slide switch
 |-------------------------------|-------------------------------------------------------------------------|
 | `package_as_ip_pynq_z2.tcl`   | packages the CVA5 core as a Vivado IP into `./vivado/ip_repo`            |
 | `pynq_z2_sys.tcl`             | builds the SoC block design (clock, reset, CVA5, AXI UART Lite) + XDC    |
+| `cva5_mem_bram.sv`            | main memory on the core's native interface; no AXI, no BRAM controller   |
 | `pynq_z2_cva5.xdc`            | pin constraints — reset switch and PMOD UART                            |
+
+## Memory path
+
+The main memory is **not on a bus**. CVA5's cached port (`mem_interface`) is a
+plain burst memory protocol, so `cva5_mem_bram.sv` attaches block RAM to it
+directly, with a second port for the debug module's system bus access. That
+removes `axi_adapter` from the wrapper and, from the block design, the AXI
+BRAM controller, the block memory generator, the register slice and the
+interconnect's memory port.
+
+`axi_adapter` is the one worth noting: it carries an eight-entry
+fully-associative outstanding-request tracker with an address hash and
+byte-granular collision checks, and it needs all of it only because AXI may
+return responses out of order, so read/write ordering to the same address has
+to be rebuilt. Directly attached block RAM cannot reorder, so ordering holds
+by construction.
+
+What remains on the interconnect is the peripheral bus: the CPU's `m_axi` and
+the debugger's `m_axi_dbg`, both reaching the UART. System bus accesses inside
+the main memory window are split off in `cva5_debug_subsys.sv` and go to the
+memory's second port, so `load` over GDB does not touch the bus at all.
+
+The memory window is set by `RAM_BASE_ADDR` and `RAM_SIZE_BYTES` in
+`cva5_wrapper.sv` and must agree with `RAM_BASE` and `RAM_SIZE` in
+`examples/sw/soc.h`. It is no longer an address segment in the block design.
+
+Run `./test_benches/mem/run_mem_bram.sh` before spending a synthesis run.
 
 ## Prerequisites
 

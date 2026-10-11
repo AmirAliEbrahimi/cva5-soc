@@ -61,43 +61,6 @@ module cva5_wrapper
         input logic m_axi_bvalid,
         input logic [1:0] m_axi_bresp,
 
-        //Cached memory (I$/D$ fills), AXI4 master with bursts
-        input logic m_axi_mem_arready,
-        output logic m_axi_mem_arvalid,
-        output logic [31:0] m_axi_mem_araddr,
-        output logic [7:0] m_axi_mem_arlen,
-        output logic [2:0] m_axi_mem_arsize,
-        output logic [1:0] m_axi_mem_arburst,
-        output logic [3:0] m_axi_mem_arcache,
-        output logic [5:0] m_axi_mem_arid,
-
-        output logic m_axi_mem_rready,
-        input logic m_axi_mem_rvalid,
-        input logic [31:0] m_axi_mem_rdata,
-        input logic [1:0] m_axi_mem_rresp,
-        input logic m_axi_mem_rlast,
-        input logic [5:0] m_axi_mem_rid,
-
-        input logic m_axi_mem_awready,
-        output logic m_axi_mem_awvalid,
-        output logic [31:0] m_axi_mem_awaddr,
-        output logic [7:0] m_axi_mem_awlen,
-        output logic [2:0] m_axi_mem_awsize,
-        output logic [1:0] m_axi_mem_awburst,
-        output logic [3:0] m_axi_mem_awcache,
-        output logic [5:0] m_axi_mem_awid,
-
-        input logic m_axi_mem_wready,
-        output logic m_axi_mem_wvalid,
-        output logic [31:0] m_axi_mem_wdata,
-        output logic [3:0] m_axi_mem_wstrb,
-        output logic m_axi_mem_wlast,
-
-        output logic m_axi_mem_bready,
-        input logic m_axi_mem_bvalid,
-        input logic [1:0] m_axi_mem_bresp,
-        input logic [5:0] m_axi_mem_bid,
-
         //Debug System Bus Access, AXI4-Lite master
         output logic [31:0] m_axi_dbg_awaddr,
         output logic [2:0] m_axi_dbg_awprot,
@@ -140,6 +103,16 @@ module cva5_wrapper
     wishbone_interface dwishbone(); //Unused
     wishbone_interface iwishbone(); //Debug Module fetches
     mem_interface mem[1]();
+
+    //Main memory window. Must match RAM_BASE/RAM_SIZE in examples/sw/soc.h
+    //and the DCACHE_ADDR/ICACHE_ADDR ranges below.
+    localparam logic [31:0] RAM_BASE_ADDR  = 32'h40000000;
+    localparam int unsigned RAM_SIZE_BYTES = 32'd131072;
+
+    //Debug system bus access to main memory, port B
+    logic        sbamem_req, sbamem_we, sbamem_gnt, sbamem_rvalid;
+    logic [31:0] sbamem_addr, sbamem_wdata, sbamem_rdata;
+    logic [3:0]  sbamem_be;
     logic[63:0] mtime;
     interrupt_t s_interrupt; //Unused
     interrupt_t m_interrupt; //Unused
@@ -272,51 +245,34 @@ module cva5_wrapper
     };
 
     ////////////////////////////////////////////////////
-    //Cached memory path: I$/D$ line fills and writebacks over AXI4
-    axi_interface m_axi_mem();
-
-    axi_adapter #(.NUM_CORES(1)) mem_axi_adapter (
+    //Cached memory path: I$/D$ line fills and writebacks, straight to block RAM
+    //
+    //CVA5's mem_interface is a plain burst memory protocol, so the memory
+    //needs no bus at all. This replaces axi_adapter and, outside the
+    //wrapper, the interconnect's memory port, axi_bram_ctrl, blk_mem_gen and
+    //the register slice in front of them.
+    //
+    //axi_adapter existed only to make that interface survive AXI: it carries
+    //an eight-entry fully-associative outstanding-request tracker with an
+    //address hash and byte-granular collision checks, because AXI may return
+    //responses out of order and read/write ordering to the same address has
+    //to be rebuilt. Block RAM cannot reorder, so none of it is needed.
+    cva5_mem_bram #(
+        .SIZE_BYTES (RAM_SIZE_BYTES)
+    ) main_mem (
         .clk (clk),
         .rst (rst),
-        .mems (mem),
-        .axi (m_axi_mem)
+        .mem (mem[0]),
+        //Port B: the debug module's system bus access
+        .sba_req    (sbamem_req),
+        .sba_addr   (sbamem_addr),
+        .sba_we     (sbamem_we),
+        .sba_be     (sbamem_be),
+        .sba_wdata  (sbamem_wdata),
+        .sba_gnt    (sbamem_gnt),
+        .sba_rvalid (sbamem_rvalid),
+        .sba_rdata  (sbamem_rdata)
     );
-
-    assign m_axi_mem.arready = m_axi_mem_arready;
-    assign m_axi_mem_arvalid = m_axi_mem.arvalid;
-    assign m_axi_mem_araddr = m_axi_mem.araddr;
-    assign m_axi_mem_arlen = m_axi_mem.arlen;
-    assign m_axi_mem_arsize = m_axi_mem.arsize;
-    assign m_axi_mem_arburst = m_axi_mem.arburst;
-    assign m_axi_mem_arcache = m_axi_mem.arcache;
-    assign m_axi_mem_arid = m_axi_mem.arid;
-
-    assign m_axi_mem_rready = m_axi_mem.rready;
-    assign m_axi_mem.rvalid = m_axi_mem_rvalid;
-    assign m_axi_mem.rdata = m_axi_mem_rdata;
-    assign m_axi_mem.rresp = m_axi_mem_rresp;
-    assign m_axi_mem.rlast = m_axi_mem_rlast;
-    assign m_axi_mem.rid = m_axi_mem_rid;
-
-    assign m_axi_mem.awready = m_axi_mem_awready;
-    assign m_axi_mem_awvalid = m_axi_mem.awvalid;
-    assign m_axi_mem_awaddr = m_axi_mem.awaddr;
-    assign m_axi_mem_awlen = m_axi_mem.awlen;
-    assign m_axi_mem_awsize = m_axi_mem.awsize;
-    assign m_axi_mem_awburst = m_axi_mem.awburst;
-    assign m_axi_mem_awcache = m_axi_mem.awcache;
-    assign m_axi_mem_awid = m_axi_mem.awid;
-
-    assign m_axi_mem.wready = m_axi_mem_wready;
-    assign m_axi_mem_wvalid = m_axi_mem.wvalid;
-    assign m_axi_mem_wdata = m_axi_mem.wdata;
-    assign m_axi_mem_wstrb = m_axi_mem.wstrb;
-    assign m_axi_mem_wlast = m_axi_mem.wlast;
-
-    assign m_axi_mem_bready = m_axi_mem.bready;
-    assign m_axi_mem.bvalid = m_axi_mem_bvalid;
-    assign m_axi_mem.bresp = m_axi_mem_bresp;
-    assign m_axi_mem.bid = m_axi_mem_bid;
 
     ////////////////////////////////////////////////////
     //Debug subsystem (riscv-dbg over BSCANE2)
@@ -326,7 +282,12 @@ module cva5_wrapper
     logic [31:0] dm_addr, dm_wdata, dm_rdata;
     logic [3:0] dm_be;
 
-    cva5_debug_subsys #(.DM_BASE_ADDR(DM_BASE), .HART_AVAILABLE(1'b1)) debug (
+    cva5_debug_subsys #(
+        .DM_BASE_ADDR   (DM_BASE),
+        .HART_AVAILABLE (1'b1),
+        .RAM_BASE_ADDR  (RAM_BASE_ADDR),
+        .RAM_SIZE_BYTES (RAM_SIZE_BYTES)
+    ) debug (
         .clk (clk),
         .rst_n (rstn),
         .ndmreset (ndmreset),
@@ -342,6 +303,14 @@ module cva5_wrapper
         .dm_be (dm_be),
         .dm_wdata (dm_wdata),
         .dm_rdata (dm_rdata),
+        .sbamem_req (sbamem_req),
+        .sbamem_addr (sbamem_addr),
+        .sbamem_we (sbamem_we),
+        .sbamem_be (sbamem_be),
+        .sbamem_wdata (sbamem_wdata),
+        .sbamem_gnt (sbamem_gnt),
+        .sbamem_rvalid (sbamem_rvalid),
+        .sbamem_rdata (sbamem_rdata),
         .m_axi_awaddr (m_axi_dbg_awaddr),
         .m_axi_awprot (m_axi_dbg_awprot),
         .m_axi_awvalid (m_axi_dbg_awvalid),

@@ -12,7 +12,12 @@
 module cva5_debug_subsys #(
     parameter int unsigned DM_BASE_ADDR   = 32'h5000_0000,
     parameter bit          HART_AVAILABLE = 1'b0
-) (
+,
+    // The main memory window. System bus accesses inside it go straight to
+    // the memory's second port; everything else keeps going out over
+    // AXI4-Lite, so the debugger can still reach peripherals.
+    parameter logic [31:0] RAM_BASE_ADDR = 32'h40000000,
+    parameter int unsigned RAM_SIZE_BYTES = 32'd131072) (
     input  logic        clk,
     input  logic        rst_n,          // power-on / board reset, NOT ndmreset
 
@@ -35,6 +40,17 @@ module cva5_debug_subsys #(
     input  logic [3:0]  dm_be,
     input  logic [31:0] dm_wdata,
     output logic [31:0] dm_rdata,
+
+    // Main memory, port B. Driven directly by the system bus access, which
+    // already speaks this shape -- no bus and no arbiter in between.
+    output logic        sbamem_req,
+    output logic [31:0] sbamem_addr,
+    output logic        sbamem_we,
+    output logic [3:0]  sbamem_be,
+    output logic [31:0] sbamem_wdata,
+    input  logic        sbamem_gnt,
+    input  logic        sbamem_rvalid,
+    input  logic [31:0] sbamem_rdata,
 
     // System Bus Access, AXI4-Lite master
     output logic [31:0] m_axi_awaddr,
@@ -149,20 +165,69 @@ module cva5_debug_subsys #(
     end
 
     ////////////////////////////////////////////////////
-    // SBA -> AXI4-Lite
+    // System bus access, split by address.
+    //
+    // Main memory is no longer on a bus -- it is block RAM with a second
+    // port -- so RAM traffic goes straight there. Everything else still
+    // goes out over AXI4-Lite, which is what keeps the debugger able to
+    // read and write peripherals. The split matters because `load` over
+    // GDB is almost entirely RAM writes.
+    //
+    // dm_top issues one access at a time and waits for gnt, so a plain
+    // combinational select is sufficient; there is nothing to arbitrate.
+    // The decode is a mask compare, so it is only correct while the window is
+    // a power of two and the base is aligned to it. Both hold for
+    // 0x4000_0000 / 128 KB, but say so at elaboration rather than leave it
+    // as a silent assumption -- a misaligned base would send part of the RAM
+    // window out onto AXI4-Lite, where nothing answers, and the debugger
+    // would hang instead of failing visibly.
+    if (RAM_SIZE_BYTES == 0 || (RAM_SIZE_BYTES & (RAM_SIZE_BYTES - 1)) != 0)
+        $error("cva5_debug_subsys: RAM_SIZE_BYTES must be a power of two");
+    if ((RAM_BASE_ADDR & (RAM_SIZE_BYTES - 1)) != 0)
+        $error("cva5_debug_subsys: RAM_BASE_ADDR must be aligned to RAM_SIZE_BYTES");
+
+    logic sba_to_ram;
+    assign sba_to_ram =
+        (sba_addr & ~(RAM_SIZE_BYTES - 1)) == RAM_BASE_ADDR;
+
+    // Latched for the response, because the memory returns read data a
+    // cycle after the request and sba_addr may have moved on by then.
+    logic sba_to_ram_q;
+    always_ff @(posedge clk) begin
+        if (!rst_n)
+            sba_to_ram_q <= 1'b0;
+        else if (sba_req & sba_gnt)
+            sba_to_ram_q <= sba_to_ram;
+    end
+
+    assign sbamem_req   = sba_req & sba_to_ram;
+    assign sbamem_addr  = sba_addr;
+    assign sbamem_we    = sba_we;
+    assign sbamem_be    = sba_be;
+    assign sbamem_wdata = sba_wdata;
+
+    logic        axil_gnt, axil_rvalid, axil_rerr;
+    logic [31:0] axil_rdata;
+
     dm_sba_axil i_sba_axil (
         .clk       (clk),
         .rst_n     (rst_n),
-        .req_i     (sba_req),
+        .req_i     (sba_req & ~sba_to_ram),
         .addr_i    (sba_addr),
         .we_i      (sba_we),
         .wdata_i   (sba_wdata),
         .be_i      (sba_be),
-        .gnt_o     (sba_gnt),
-        .r_valid_o (sba_rvalid),
-        .r_err_o   (sba_rerr),
-        .r_rdata_o (sba_rdata),
+        .gnt_o     (axil_gnt),
+        .r_valid_o (axil_rvalid),
+        .r_err_o   (axil_rerr),
+        .r_rdata_o (axil_rdata),
         .*
     );
+
+    assign sba_gnt    = sba_to_ram   ? sbamem_gnt    : axil_gnt;
+    assign sba_rvalid = sba_to_ram_q ? sbamem_rvalid : axil_rvalid;
+    assign sba_rdata  = sba_to_ram_q ? sbamem_rdata  : axil_rdata;
+    // Block RAM cannot error; a decode error can only come from the bus.
+    assign sba_rerr   = sba_to_ram_q ? 1'b0          : axil_rerr;
 
 endmodule

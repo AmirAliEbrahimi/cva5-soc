@@ -173,13 +173,13 @@ module tb_mem_bram;
         // 0x20 and return 0x20,0x21,0x22,0x23 in order.
         //--------------------------------------------------------------
         for (int i = 0; i < 4; i++)
-            do_write(30'h00000020 + i, 32'h1000_0000 + i, 4'hF, 5'd0);
+            do_write(30'h00000020 + 30'(i), 32'h1000_0000 + 32'(i), 4'hF, 5'd0);
 
         do_read(30'h00000022, 5'd3, burst, n);
         check("4-word burst returns 4 beats", n == 4);
         for (int i = 0; i < 4; i++)
             check_eq32($sformatf("burst beat %0d from aligned base", i),
-                       burst[i], 32'h1000_0000 + i);
+                       burst[i], 32'h1000_0000 + 32'(i));
 
         //--------------------------------------------------------------
         // A burst already aligned behaves the same way.
@@ -188,18 +188,18 @@ module tb_mem_bram;
         check("aligned burst returns 4 beats", n == 4);
         for (int i = 0; i < 4; i++)
             check_eq32($sformatf("aligned beat %0d", i),
-                       burst[i], 32'h1000_0000 + i);
+                       burst[i], 32'h1000_0000 + 32'(i));
 
         //--------------------------------------------------------------
         // An 8-word burst from an unaligned address aligns to 8.
         //--------------------------------------------------------------
         for (int i = 0; i < 8; i++)
-            do_write(30'h00000040 + i, 32'h2000_0000 + i, 4'hF, 5'd0);
+            do_write(30'h00000040 + 30'(i), 32'h2000_0000 + 32'(i), 4'hF, 5'd0);
         do_read(30'h00000045, 5'd7, burst, n);
         check("8-word burst returns 8 beats", n == 8);
         for (int i = 0; i < 8; i++)
             check_eq32($sformatf("8-burst beat %0d", i),
-                       burst[i], 32'h2000_0000 + i);
+                       burst[i], 32'h2000_0000 + 32'(i));
 
         //--------------------------------------------------------------
         // Port B: the debug SBA sees what port A wrote.
@@ -218,15 +218,25 @@ module tb_mem_bram;
 
         //--------------------------------------------------------------
         // Port B writes, port A reads it back.
+        //
+        // The rvalid check is the important one: riscv-dbg's dm_sba leaves
+        // WaitWrite only on r_valid (dm_sba.sv:155, 208), so a write that
+        // does not return rvalid hangs the debug module. An earlier version
+        // of the DUT asserted rvalid for reads only and passed every other
+        // check here.
         //--------------------------------------------------------------
         sba_addr  = 32'h0000_0100;  // word 0x40
         sba_we    = 1;
         sba_be    = 4'hF;
         sba_wdata = 32'hCAFEF00D;
         sba_req   = 1;
+        settle();
+        check("sba_gnt on a write", sba_gnt === 1'b1);
         step();
         sba_req = 0;
         sba_we  = 0;
+        settle();
+        check("sba_rvalid returns for a WRITE", sba_rvalid === 1'b1);
         step();
         do_read(30'h00000040, 5'd0, burst, n);
         check_eq32("port A reads port B's write", burst[0], 32'hCAFEF00D);

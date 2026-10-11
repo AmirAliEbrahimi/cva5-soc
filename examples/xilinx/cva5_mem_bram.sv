@@ -156,8 +156,16 @@ module cva5_mem_bram #(
     //------------------------------------------------------------------
     // Port B: debug module system bus access.
     //
-    // Single word accesses, one at a time. Granted immediately; read data
-    // follows one cycle later, which is the block RAM's latency.
+    // Single word accesses, one at a time. Granted immediately, and
+    // sba_rvalid pulses one cycle later -- the block RAM's latency.
+    //
+    // rvalid is asserted for WRITES as well as reads, and that is not
+    // optional. riscv-dbg's dm_sba leaves its WaitWrite state only on
+    // sbdata_valid_o (dm_sba.sv:155), which is tied straight to
+    // master_r_valid_i (line 208), so a write that never returns r_valid
+    // hangs the debug module and `load` over GDB stops on its first write.
+    // dm_sba_axil, which this replaces, did the same thing by raising
+    // r_valid_o on the AXI write response (dm_sba_axil.sv:79).
     //------------------------------------------------------------------
     logic [AW-1:0] b_addr;
     logic [31:0]   b_rdata;
@@ -169,7 +177,7 @@ module cva5_mem_bram #(
         if (rst)
             sba_rvalid <= 1'b0;
         else
-            sba_rvalid <= sba_req & ~sba_we;
+            sba_rvalid <= sba_req;   // reads AND writes -- see above
     end
 
     assign sba_rdata = b_rdata;

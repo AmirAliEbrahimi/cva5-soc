@@ -29,12 +29,11 @@ set dbg_files {
 }
 add_files -norecurse $dbg_files
 
-# ---- Cached memory path: CVA5's AXI4 adapter for the I$/D$ line fills
-# (its remaining dependencies live under core/, added above)
-add_files -norecurse {
-    apu/busses/multicore_arbiter.sv
-    apu/busses/axi_adapter.sv
-}
+# ---- Cached memory path
+# Nothing to add. The cached path is block RAM attached straight to the core's
+# mem_interface (examples/xilinx/cva5_mem_bram.sv, picked up with the rest of
+# examples/xilinx above), so apu/busses/axi_adapter.sv and its
+# multicore_arbiter are no longer part of this design.
 
 set_property top cva5_top [current_fileset]
 update_compile_order -fileset sources_1
