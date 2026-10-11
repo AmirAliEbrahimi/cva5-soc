@@ -70,7 +70,13 @@ connect_bd_net $sys_rstn [get_bd_pins axi_uartlite_0/s_axi_aresetn]
 # axi_bram_ctrl and blk_mem_gen pair with one cell and no BRAM automation.
 # Package it first with package_openhw_ips.tcl.
 create_bd_cell -type ip -vlnv xilinx.com:user:cva5_axi_ram:1.0 axi_ram_0
-set_property -dict [list CONFIG.SIZE_BYTES {131072} CONFIG.ID_WIDTH {8}] \
+#
+# CASCADE_HEIGHT is the knob to sweep for timing: it sets how many of the 32
+# block RAMs sit behind one decode stage, which is the depth of the fabric
+# output mux. 8 is worth 0.084 ns over the default; 16 and 32 are unmeasured.
+# Changing it needs a regenerate and resynthesis, but no repackaging.
+set_property -dict [list CONFIG.SIZE_BYTES {131072} CONFIG.ID_WIDTH {8} \
+                         CONFIG.CASCADE_HEIGHT {8}] \
     [get_bd_cells axi_ram_0]
 connect_bd_net $sys_clk  [get_bd_pins axi_ram_0/clk]
 connect_bd_net $sys_rstn [get_bd_pins axi_ram_0/rstn]

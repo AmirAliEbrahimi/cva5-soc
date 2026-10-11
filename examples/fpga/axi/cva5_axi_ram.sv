@@ -32,7 +32,17 @@ module cva5_axi_ram #(
     parameter int unsigned ID_WIDTH   = 32'd8,
     // Address bits the slave decodes. Derived from SIZE_BYTES; the block
     // design truncates the master's address down to this width.
-    parameter int unsigned ADDR_WIDTH = $clog2(SIZE_BYTES)
+    parameter int unsigned ADDR_WIDTH = $clog2(SIZE_BYTES),
+    // How many block RAMs Vivado puts behind one decode stage. On 7-series
+    // at this width that sets the depth of the fabric output mux: 128 KB is
+    // 32 block RAMs, so 8 gives four groups behind a 4-to-1 mux, 16 gives
+    // two behind a 2-to-1, and 32 gives one group with no output mux.
+    //
+    // A parameter because it is the only change to this block measured to
+    // move the design's critical path -- 8 was worth 0.084 ns over the
+    // default -- and nothing above 8 has been tried. Deeper grouping
+    // decodes more addresses per stage, so the optimum is empirical.
+    parameter int unsigned CASCADE_HEIGHT = 32'd8
     ) (
         input logic clk,
         input logic rstn, //Synchronous active low
@@ -160,20 +170,27 @@ module cva5_axi_ram #(
     // data, which is what Vivado needs to infer block RAM rather than
     // flip-flops.
     //
-    // cascade_height matters more than it looks. Byte enables force 36-bit
-    // primitives, so 128 KB is 32 RAMB36 of 1024 words each. Left alone,
-    // Vivado builds a shallow cascade and muxes 32 block RAM outputs
-    // together in fabric, and because every one of them has to reach that
-    // mux the placer spreads them across the BRAM columns -- including the
-    // columns CVA5 wants for its instruction-cache tags and branch
-    // predictor. Xilinx's blk_mem_gen did not have this problem because a
-    // generated macro carries its own structure.
+    // CASCADE_HEIGHT is worth 0.084 ns here, but not via a hardware
+    // cascade: UG473 restricts CASCADEIN/CASCADEOUT to 64K x 1 in
+    // true-dual-port mode, and this is a 32-bit simple-dual-port array, so
+    // that path is unavailable. Measured placement agrees -- the eight
+    // members of a group land in three different BRAM columns, which a real
+    // cascade cannot do, needing adjacent sites in one.
     //
-    // Cascading eight deep uses the block RAMs' dedicated cascade path
-    // instead: four columns of eight, a 4-to-1 mux rather than 32-to-1, and
-    // a compact placement that leaves the core's BRAM columns alone.
+    // What it does at this width is restructure the fabric: four groups of
+    // eight decoded separately and combined 4-to-1, instead of one 32-to-1
+    // mux fed by all 32 block RAMs. A shallower read mux, and that is the
+    // whole of the gain. It does not compact the placement, and it does not
+    // keep the RAM out of the core's BRAM columns -- the core's block RAMs
+    // cluster in one column on their own, with the critical path's launch
+    // and capture endpoints on adjacent sites.
+    //
+    // Byte enables force 36-bit primitives, so 32 RAMB36 is the floor for
+    // 128 KB and the footprint cannot shrink without a smaller SIZE_BYTES.
+    // 128 KB is the requirement: the Xilinx axi_bram_ctrl and blk_mem_gen
+    // pair this replaces met 100 MHz at that size.
     //------------------------------------------------------------------
-    (* ram_style = "block", cascade_height = 8 *)
+    (* ram_style = "block", cascade_height = CASCADE_HEIGHT *)
     logic [31:0] mem [WORDS];
 
     always_ff @(posedge clk) begin
