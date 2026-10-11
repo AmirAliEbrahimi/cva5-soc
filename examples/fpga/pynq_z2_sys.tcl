@@ -66,10 +66,11 @@ connect_bd_net $sys_rstn [get_bd_pins axi_uartlite_0/s_axi_aresetn]
 # Programs run from here: the CPU reaches it through its caches (m_axi_mem),
 # the debugger loads it over SBA (m_axi_dbg).
 create_bd_cell -type ip -vlnv xilinx.com:ip:axi_bram_ctrl:4.1 axi_bram_ctrl_0
-# 17 address bits = 128 KB. Set explicitly rather than inferred from the
-# address range, because the crossbar's master port width has to match it.
-set_property -dict [list CONFIG.SINGLE_PORT_BRAM {1} CONFIG.DATA_WIDTH {32} \
-                         CONFIG.C_S_AXI_ADDR_WIDTH {17}] [get_bd_cells axi_bram_ctrl_0]
+# In IP Integrator this IP has no address-width parameter: the memory depth
+# follows the range assigned in the address editor (128 KB below, so 17
+# address bits). The crossbar's master port is matched to it after that.
+set_property -dict [list CONFIG.SINGLE_PORT_BRAM {1} CONFIG.DATA_WIDTH {32}] \
+    [get_bd_cells axi_bram_ctrl_0]
 apply_bd_automation -rule xilinx.com:bd_rule:bram_cntlr -config {BRAM "Auto"} \
   [get_bd_intf_pins axi_bram_ctrl_0/BRAM_PORTA]
 connect_bd_net $sys_clk  [get_bd_pins axi_bram_ctrl_0/s_axi_aclk]
@@ -101,15 +102,6 @@ connect_bd_net $sys_rstn [get_bd_pins slice_mem/rstn]
 #   m_axi_mem  -> s_axi_mem    RAM only (through the register slice)
 #   m_axi_dbg  -> s_axi_dbg    both
 create_bd_cell -type ip -vlnv xilinx.com:user:cva5_axi_xbar:1.0 axi_xbar_0
-
-# The master ports truncate the address to the width the attached slave was
-# built with. Read it back from each slave rather than assuming, so a later
-# change to either one cannot silently produce a width mismatch.
-set ram_aw    [get_property CONFIG.C_S_AXI_ADDR_WIDTH [get_bd_cells axi_bram_ctrl_0]]
-set periph_aw [get_property CONFIG.C_S_AXI_ADDR_WIDTH [get_bd_cells axi_uartlite_0]]
-puts "cva5_axi_xbar: RAM slave is $ram_aw address bits, peripheral slave is $periph_aw"
-set_property -dict [list CONFIG.M_RAM_ADDR_WIDTH $ram_aw \
-                         CONFIG.M_PERIPH_ADDR_WIDTH $periph_aw] [get_bd_cells axi_xbar_0]
 
 connect_bd_net $sys_clk  [get_bd_pins axi_xbar_0/clk]
 connect_bd_net $sys_rstn [get_bd_pins axi_xbar_0/rstn]
@@ -143,6 +135,34 @@ set_property range  128K       $ram_seg
 set uart_seg [cva5_seg {axi_xbar_0/m_axi_periph/SEG_axi_uartlite_0_Reg}]
 if {$uart_seg eq ""} { error "the crossbar's peripheral port has no address segment" }
 set_property offset 0x00000000 $uart_seg
+
+# ---- Match the crossbar's master ports to the slaves ----------------------
+# The master ports truncate the address to the width the attached slave was
+# built with. That width has to be read back rather than assumed, and it can
+# only be read after the address assignment above: axi_bram_ctrl derives its
+# address width from the range in the address editor, and has no
+# C_S_AXI_ADDR_WIDTH parameter of its own in IP Integrator.
+#
+# The negotiated width lives on the interface pin, not the cell.
+proc cva5_intf_addr_width {pin} {
+    set w [get_property -quiet CONFIG.ADDR_WIDTH [get_bd_intf_pins $pin]]
+    if {$w eq "" || $w == 0} {
+        puts "---- could not read the address width of $pin ----"
+        foreach prop [list_property [get_bd_intf_pins $pin]] {
+            if {[string match "CONFIG.*" $prop]} {
+                puts "  $prop = [get_property -quiet $prop [get_bd_intf_pins $pin]]"
+            }
+        }
+        error "cannot determine the address width of $pin -- report the list above"
+    }
+    return $w
+}
+
+set ram_aw    [cva5_intf_addr_width axi_bram_ctrl_0/S_AXI]
+set periph_aw [cva5_intf_addr_width axi_uartlite_0/S_AXI]
+puts "cva5_axi_xbar: RAM slave is $ram_aw address bits, peripheral slave is $periph_aw"
+set_property -dict [list CONFIG.M_RAM_ADDR_WIDTH $ram_aw \
+                         CONFIG.M_PERIPH_ADDR_WIDTH $periph_aw] [get_bd_cells axi_xbar_0]
 
 # ---- Finalise -------------------------------------------------------------
 regenerate_bd_layout
